@@ -5,6 +5,7 @@ use super::dto::{CreateChapterRequest, UpdateChapterRequest};
 use super::model::{ChapterDto, ChapterSummaryDto, ChapterVersionDto};
 use super::repository::ChapterRepository;
 use crate::common::error::{AppError, AppResult};
+use crate::common::pagination::{PaginatedResponse, PaginationQuery};
 
 #[derive(Clone)]
 pub struct ChapterService {
@@ -149,6 +150,27 @@ impl ChapterService {
             .await?
             .ok_or_else(|| AppError::not_found("版本不存在"))?;
         Ok(v.into())
+    }
+
+    pub async fn list_paginated(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        pagination: PaginationQuery,
+    ) -> AppResult<PaginatedResponse<ChapterSummaryDto>> {
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let total = self.repo.count_by_novel(novel_id).await?;
+        let list = self
+            .repo
+            .list_by_novel_paginated(novel_id, pagination.limit(), pagination.offset())
+            .await?;
+        let items: Vec<ChapterSummaryDto> = list.into_iter().map(Into::into).collect();
+        Ok(PaginatedResponse::new(
+            items,
+            pagination.page,
+            pagination.per_page,
+            total,
+        ))
     }
 
     async fn verify_novel_owner(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {

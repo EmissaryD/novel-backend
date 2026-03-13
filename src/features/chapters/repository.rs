@@ -51,6 +51,31 @@ impl ChapterRepository {
         .map_err(Into::into)
     }
 
+    pub async fn list_by_novel_paginated(
+        &self,
+        novel_id: i32,
+        limit: u32,
+        offset: u32,
+    ) -> AppResult<Vec<Chapter>> {
+        sqlx::query_as::<_, Chapter>(
+            "SELECT * FROM chapters WHERE novel_id = $1 ORDER BY chapter_index LIMIT $2 OFFSET $3",
+        )
+        .bind(novel_id)
+        .bind(limit as i64)
+        .bind(offset as i64)
+        .fetch_all(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn count_by_novel(&self, novel_id: i32) -> AppResult<u32> {
+        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM chapters WHERE novel_id = $1")
+            .bind(novel_id)
+            .fetch_one(&self.db)
+            .await?;
+        Ok(count.0 as u32)
+    }
+
     pub async fn update(
         &self,
         id: i32,

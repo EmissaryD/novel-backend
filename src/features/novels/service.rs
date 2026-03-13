@@ -1,7 +1,10 @@
 use uuid::Uuid;
 use validator::Validate;
 
-use crate::common::error::{AppError, AppResult};
+use crate::common::{
+    error::{AppError, AppResult},
+    pagination::{PaginatedResponse, PaginationQuery},
+};
 
 use super::{
     dto::{CreateNovelRequest, UpdateNovelRequest, UpsertWritingConfigRequest},
@@ -45,6 +48,25 @@ impl NovelService {
     pub async fn list(&self, user_id: Uuid) -> AppResult<Vec<NovelSummary>> {
         let novels = self.repo.list_by_user(user_id).await?;
         Ok(novels.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn list_paginated(
+        &self,
+        user_id: Uuid,
+        pagination: PaginationQuery,
+    ) -> AppResult<PaginatedResponse<NovelSummary>> {
+        let total = self.repo.count_by_user(user_id).await?;
+        let novels = self
+            .repo
+            .list_by_user_paginated(user_id, pagination.limit(), pagination.offset())
+            .await?;
+        let summaries: Vec<NovelSummary> = novels.into_iter().map(Into::into).collect();
+        Ok(PaginatedResponse::new(
+            summaries,
+            pagination.page,
+            pagination.per_page,
+            total,
+        ))
     }
 
     pub async fn update(

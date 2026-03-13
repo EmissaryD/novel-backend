@@ -1,7 +1,10 @@
 use uuid::Uuid;
 use validator::Validate;
 
-use crate::common::error::{AppError, AppResult};
+use crate::common::{
+    error::{AppError, AppResult},
+    pagination::{PaginatedResponse, PaginationQuery},
+};
 
 use super::{
     dto::{CreateItemRequest, UpdateItemRequest},
@@ -77,6 +80,27 @@ impl ItemService {
         Ok(items.into_iter().map(Into::into).collect())
     }
 
+    pub async fn list_paginated(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        pagination: PaginationQuery,
+    ) -> AppResult<PaginatedResponse<ItemDto>> {
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let total = self.repo.count_by_novel(novel_id).await?;
+        let list = self
+            .repo
+            .list_by_novel_paginated(novel_id, pagination.limit(), pagination.offset())
+            .await?;
+        let items: Vec<ItemDto> = list.into_iter().map(Into::into).collect();
+        Ok(PaginatedResponse::new(
+            items,
+            pagination.page,
+            pagination.per_page,
+            total,
+        ))
+    }
+
     pub async fn update(
         &self,
         user_id: Uuid,
@@ -146,5 +170,9 @@ impl ItemService {
             return Err(AppError::forbidden("无权操作该小说"));
         }
         Ok(())
+    }
+
+    async fn verify_novel_owner(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {
+        self.ensure_novel_owner(user_id, novel_id).await
     }
 }

@@ -2,11 +2,14 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 
 use crate::{
-    common::{error::AppResult, extractor::CurrentUser, response::ApiResponse},
+    common::{
+        error::AppResult, extractor::CurrentUser, pagination::PaginationQuery,
+        response::ApiResponse,
+    },
     state::AppState,
 };
 
@@ -27,8 +30,12 @@ pub async fn create(
 pub async fn list(
     State(state): State<Arc<AppState>>,
     current_user: CurrentUser,
-) -> AppResult<Json<ApiResponse<Vec<NovelSummary>>>> {
-    let novels = state.novels.list(current_user.user_id).await?;
+    Query(pagination): Query<PaginationQuery>,
+) -> AppResult<Json<ApiResponse<crate::common::pagination::PaginatedResponse<NovelSummary>>>> {
+    let novels = state
+        .novels
+        .list_paginated(current_user.user_id, pagination)
+        .await?;
     Ok(Json(ApiResponse::success("获取小说列表成功", novels)))
 }
 

@@ -24,28 +24,28 @@ pub fn app_router(state: Arc<AppState>) -> Router {
         .merge(system::routes())
         .nest("/api/v1/auth", auth::routes())
         .nest("/api/v1", users::routes())
-        .nest("/api/v1/novels/:novel_id/characters", characters::routes())
-        .nest("/api/v1/novels/:novel_id/forces", forces::routes())
-        .nest("/api/v1/novels/:novel_id/outlines", outlines::routes())
-        .nest("/api/v1/novels/:novel_id/chapters", chapters::routes())
+        .nest("/api/v1/novels", novels::routes())
+        .nest("/api/v1/novels/{novel_id}/characters", characters::routes())
+        .nest("/api/v1/novels/{novel_id}/forces", forces::routes())
+        .nest("/api/v1/novels/{novel_id}/outlines", outlines::routes())
+        .nest("/api/v1/novels/{novel_id}/chapters", chapters::routes())
         .nest(
-            "/api/v1/novels/:novel_id/world-settings",
+            "/api/v1/novels/{novel_id}/world-settings",
             world_settings::routes(),
         )
-        .nest("/api/v1/novels/:novel_id/locations", locations::routes())
-        .nest("/api/v1/novels/:novel_id/items", items::routes())
+        .nest("/api/v1/novels/{novel_id}/locations", locations::routes())
+        .nest("/api/v1/novels/{novel_id}/items", items::routes())
         .nest(
-            "/api/v1/novels/:novel_id/plot-points",
+            "/api/v1/novels/{novel_id}/plot-points",
             plot_points::routes(),
         )
         .nest(
-            "/api/v1/novels/:novel_id/foreshadowings",
+            "/api/v1/novels/{novel_id}/foreshadowings",
             foreshadowings::routes(),
         )
         .nest(
-            "/api/v1/novels/:novel_id/generation-logs",
+            "/api/v1/novels/{novel_id}/generation-logs",
             generation_logs::routes(),
         )
-        .merge(novels::routes())
         .with_state(state)
 }

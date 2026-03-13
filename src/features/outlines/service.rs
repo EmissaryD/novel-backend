@@ -4,7 +4,10 @@ use validator::Validate;
 use super::dto::{CreateOutlineRequest, UpdateOutlineRequest};
 use super::model::OutlineDto;
 use super::repository::OutlineRepository;
-use crate::common::error::{AppError, AppResult};
+use crate::common::{
+    error::{AppError, AppResult},
+    pagination::{PaginatedResponse, PaginationQuery},
+};
 
 #[derive(Clone)]
 pub struct OutlineService {
@@ -62,6 +65,27 @@ impl OutlineService {
         self.verify_novel_owner(user_id, novel_id).await?;
         let list = self.repo.list_by_novel(novel_id).await?;
         Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn list_paginated(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        pagination: PaginationQuery,
+    ) -> AppResult<PaginatedResponse<OutlineDto>> {
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let total = self.repo.count_by_novel(novel_id).await?;
+        let list = self
+            .repo
+            .list_by_novel_paginated(novel_id, pagination.limit(), pagination.offset())
+            .await?;
+        let items: Vec<OutlineDto> = list.into_iter().map(Into::into).collect();
+        Ok(PaginatedResponse::new(
+            items,
+            pagination.page,
+            pagination.per_page,
+            total,
+        ))
     }
 
     pub async fn update(

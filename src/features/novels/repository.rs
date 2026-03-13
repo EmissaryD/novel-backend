@@ -62,6 +62,31 @@ impl NovelRepository {
         .map_err(Into::into)
     }
 
+    pub async fn list_by_user_paginated(
+        &self,
+        user_id: Uuid,
+        limit: u32,
+        offset: u32,
+    ) -> AppResult<Vec<Novel>> {
+        sqlx::query_as::<_, Novel>(
+            "SELECT * FROM novels WHERE user_id = $1 ORDER BY updated_at DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(user_id)
+        .bind(limit as i64)
+        .bind(offset as i64)
+        .fetch_all(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn count_by_user(&self, user_id: Uuid) -> AppResult<u32> {
+        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM novels WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&self.db)
+            .await?;
+        Ok(count.0 as u32)
+    }
+
     pub async fn update(
         &self,
         id: i32,

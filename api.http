@@ -38,6 +38,8 @@ Accept: {{json}}
   "password": "{{password}}"
 }
 
+###
+
 @accessToken = {{login.response.body.$.data.access_token}}
 
 ### 当前用户信息（依赖登录后的 JWT + Session Cookie）
@@ -65,4 +67,628 @@ Accept: {{json}}
 GET {{baseUrl}}/api/v1/me
 Accept: {{json}}
 Authorization: Bearer {{refreshedAccessToken}}
+
+# ============================================================
+# 小说管理
+# ============================================================
+
+### 创建小说
+# @name createNovel
+POST {{baseUrl}}/api/v1/novels
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "name": "测试小说",
+  "description": "这是一部测试小说",
+  "genre": "玄幻",
+  "topic": "修仙",
+  "worldview": "一个充满灵气的世界",
+  "total_chapters": 100
+}
+
+###
+
+@novelId = {{createNovel.response.body.$.data.id}}
+
+### 获取小说列表
+GET {{baseUrl}}/api/v1/novels
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取小说列表（分页）
+GET {{baseUrl}}/api/v1/novels?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取小说详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新小说
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "name": "测试小说（已更新）",
+  "status": "ongoing"
+}
+
+### 获取写作配置
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/writing-config
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新写作配置
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/writing-config
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "language": "zh-CN",
+  "style": "轻松幽默",
+  "perspective": "第三人称",
+  "target_words_per_chapter": 3000
+}
+
+# ============================================================
+# 大纲管理
+# ============================================================
+
+### 创建大纲
+# @name createOutline
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/outlines
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "chapter_index": 1,
+  "title": "第一章：初入江湖",
+  "summary": "主角初次踏入修仙界",
+  "goal": "介绍主角背景",
+  "conflict": "遭遇第一场战斗",
+  "turning_point": "发现隐藏天赋",
+  "result": "获得入门资格",
+  "foreshadowing": "神秘老人的出现"
+}
+
+###
+
+@outlineId = {{createOutline.response.body.$.data.id}}
+
+### 获取大纲列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/outlines
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取大纲列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/outlines?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取大纲详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/outlines/{{outlineId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新大纲
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/outlines/{{outlineId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "title": "第一章：踏上征途",
+  "summary": "主角正式开始修炼之路"
+}
+
+### 删除大纲
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/outlines/{{outlineId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 章节管理
+# ============================================================
+
+### 创建章节
+# @name createChapter
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/chapters
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "chapter_index": 1,
+  "title": "第一章：初入江湖",
+  "summary": "主角初次踏入修仙界",
+  "main_text": "林风站在青云宗的山门前..."
+}
+
+###
+
+@chapterId = {{createChapter.response.body.$.data.id}}
+
+### 获取章节列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/chapters
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取章节列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/chapters?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取章节详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/chapters/{{chapterId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新章节
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/chapters/{{chapterId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "title": "第一章：踏上征途",
+  "main_text": "林风站在青云宗的山门前，望着眼前巍峨的山门..."
+}
+
+### 获取章节版本列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/chapters/{{chapterId}}/versions
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 删除章节
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/chapters/{{chapterId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 角色管理
+# ============================================================
+
+### 创建角色
+# @name createCharacter
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/characters
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "name": "林风",
+  "gender": "男",
+  "age": 18,
+  "identity": "青云宗外门弟子",
+  "nickname": "剑痴",
+  "personality": "沉稳内敛，意志坚定",
+  "appearance": "身材修长，剑眉星目",
+  "background": "出身寒门，幼年遭遇变故",
+  "goal": "成为最强剑修",
+  "ability": "剑道天赋",
+  "level": "练气三层",
+  "is_protagonist": true,
+  "is_important": true
+}
+
+###
+
+@characterId = {{createCharacter.response.body.$.data.id}}
+
+### 获取角色列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/characters
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取角色列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/characters?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取角色详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/characters/{{characterId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新角色
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/characters/{{characterId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "level": "练气五层"
+}
+
+### 创建角色关系
+# @name createRelationship
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/characters/{{characterId}}/relationships
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "related_character_id": 2,
+  "relation_type": "师徒",
+  "description": "师徒关系",
+  "intimacy": 80
+}
+
+### 删除角色
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/characters/{{characterId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 势力管理
+# ============================================================
+
+### 创建势力
+# @name createForce
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/forces
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "name": "青云宗",
+  "description": "修仙界第一大宗门",
+  "ideology": "以剑入道，追求极致",
+  "attitude": "对主角友善",
+  "position": "主角阵营"
+}
+
+###
+
+@forceId = {{createForce.response.body.$.data.id}}
+
+### 获取势力列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/forces
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取势力列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/forces?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取势力详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/forces/{{forceId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新势力
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/forces/{{forceId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "description": "修仙界第一大宗门，历史悠久"
+}
+
+### 删除势力
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/forces/{{forceId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 世界观设定
+# ============================================================
+
+### 创建世界观设定
+# @name createWorldSetting
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/world-settings
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "category": "体系",
+  "name": "修炼等级",
+  "content": "练气、筑基、金丹、元婴、化神、渡劫、大乘"
+}
+
+###
+
+@worldSettingId = {{createWorldSetting.response.body.$.data.id}}
+
+### 获取世界观设定列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/world-settings
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取世界观设定列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/world-settings?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取世界观设定详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/world-settings/{{worldSettingId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新世界观设定
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/world-settings/{{worldSettingId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "content": "练气、筑基、金丹、元婴、化神、渡劫、大乘、飞升"
+}
+
+### 删除世界观设定
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/world-settings/{{worldSettingId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 地点管理
+# ============================================================
+
+### 创建地点
+# @name createLocation
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/locations
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "name": "青云山",
+  "description": "青云宗所在地，灵气充沛",
+  "faction_id": {{forceId}}
+}
+
+###
+
+@locationId = {{createLocation.response.body.$.data.id}}
+
+### 获取地点列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/locations
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取地点列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/locations?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取地点详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/locations/{{locationId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新地点
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/locations/{{locationId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "description": "青云宗所在地，灵气充沛，是修仙圣地"
+}
+
+### 删除地点
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/locations/{{locationId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 道具管理
+# ============================================================
+
+### 创建道具
+# @name createItem
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/items
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "name": "青云剑",
+  "category": "武器",
+  "rarity": "epic",
+  "description": "青云宗镇宗之宝",
+  "origin": "青云宗开山祖师炼制",
+  "ability": "增强剑道修为",
+  "level": "元婴级",
+  "is_plot_item": true
+}
+
+###
+
+@itemId = {{createItem.response.body.$.data.id}}
+
+### 获取道具列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/items
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取道具列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/items?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取道具详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/items/{{itemId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新道具
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/items/{{itemId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "current_owner_character_id": {{characterId}},
+  "status": "equipped"
+}
+
+### 删除道具
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/items/{{itemId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 剧情点管理
+# ============================================================
+
+### 创建剧情点
+# @name createPlotPoint
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/plot-points
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "title": "主角觉醒",
+  "type": "主线",
+  "content": "主角在生死关头觉醒隐藏天赋",
+  "status": "planned",
+  "related_character_id": {{characterId}}
+}
+
+###
+
+@plotPointId = {{createPlotPoint.response.body.$.data.id}}
+
+### 获取剧情点列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/plot-points
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取剧情点列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/plot-points?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取剧情点详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/plot-points/{{plotPointId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新剧情点
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/plot-points/{{plotPointId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "status": "used"
+}
+
+### 删除剧情点
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/plot-points/{{plotPointId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 伏笔管理
+# ============================================================
+
+### 创建伏笔
+# @name createForeshadowing
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/foreshadowings
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "title": "神秘身世",
+  "content": "主角的真正身世尚未揭晓",
+  "category": "身份",
+  "importance": "critical",
+  "expected_payoff": "在后期揭示主角是天选之人",
+  "status": "planted"
+}
+
+###
+
+@foreshadowingId = {{createForeshadowing.response.body.$.data.id}}
+
+### 获取伏笔列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/foreshadowings
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取伏笔列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/foreshadowings?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取伏笔详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/foreshadowings/{{foreshadowingId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新伏笔
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/foreshadowings/{{foreshadowingId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "status": "pending"
+}
+
+### 删除伏笔
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/foreshadowings/{{foreshadowingId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 生成日志
+# ============================================================
+
+### 创建生成日志
+# @name createGenerationLog
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/generation-logs
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "action": "生成大纲",
+  "input_prompt": "请生成第一章的大纲",
+  "output_text": "第一章：主角初入修仙界...",
+  "model_name": "gpt-4",
+  "status": "success"
+}
+
+###
+
+@generationLogId = {{createGenerationLog.response.body.$.data.id}}
+
+### 获取生成日志列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/generation-logs
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取生成日志列表（分页）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/generation-logs?page=1&per_page=10
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取生成日志详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/generation-logs/{{generationLogId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 清理测试数据
+# ============================================================
+
+### 删除小说（级联删除所有关联数据）
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
 
