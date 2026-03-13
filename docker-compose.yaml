@@ -1,0 +1,72 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: novel:local
+    container_name: novel-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_NAME: novel
+      APP_ENV: docker
+      APP_HOST: 0.0.0.0
+      APP_PORT: 3000
+      APP_LOG_LEVEL: info
+      APP_SECRET: please-change-this-secret-in-production
+      JWT_SECRET: please-change-this-secret-in-production
+      JWT_ISSUER: novel
+      JWT_AUDIENCE: novel-client
+      JWT_ACCESS_TTL_SECS: 900
+      SESSION_TTL_SECS: 604800
+      SESSION_COOKIE_NAME: axum.sid
+      SESSION_COOKIE_SECURE: "false"
+      APP_ALLOW_ORIGINS: http://localhost:3000
+      APP_ALLOW_HEADERS: content-type|authorization
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/novel
+      DATABASE_MAX_CONNECTIONS: 10
+      REDIS_URL: redis://redis:6379/0
+      REDIS_POOL_SIZE: 6
+    ports:
+      - "3000:3000"
+
+  postgres:
+    image: postgres:16-bookworm
+    container_name: novel-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: novel
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d novel"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-bookworm
+    container_name: novel-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
+  redis-data:

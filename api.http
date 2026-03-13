@@ -1,0 +1,68 @@
+
+@baseUrl = http://127.0.0.1:3000
+@json = application/json
+@username = rest_demo_user
+@email = rest_demo_user@example.com
+@password = Passw0rd!
+
+# 适用于 VS Code REST Client / humao.rest-client。
+# 建议按顺序执行：health -> register(首次) -> login -> me -> refresh -> logout。
+# 说明：
+# 1. `GET /api/v1/me` 需要同时带上 JWT 和登录后的 Session Cookie。
+# 2. `refresh`、`logout` 依赖 Session Cookie。
+# 3. 如未自动携带 Cookie，请确认 REST Client 已开启 rememberCookiesForSubsequentRequests。
+
+### 健康检查
+GET {{baseUrl}}/health
+Accept: {{json}}
+
+### 注册（首次执行；重复执行通常会返回 409）
+POST {{baseUrl}}/api/v1/auth/register
+Content-Type: {{json}}
+Accept: {{json}}
+
+{
+  "username": "{{username}}",
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+### 登录
+# @name login
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: {{json}}
+Accept: {{json}}
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+@accessToken = {{login.response.body.$.data.access_token}}
+
+### 当前用户信息（依赖登录后的 JWT + Session Cookie）
+GET {{baseUrl}}/api/v1/me
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 刷新访问令牌（依赖 Session Cookie）
+# @name refresh
+POST {{baseUrl}}/api/v1/auth/refresh
+Accept: {{json}}
+
+@refreshedAccessToken = {{refresh.response.body.$.data.access_token}}
+
+### 使用刷新后的令牌再次访问当前用户信息
+GET {{baseUrl}}/api/v1/me
+Accept: {{json}}
+Authorization: Bearer {{refreshedAccessToken}}
+
+### 退出登录（依赖 Session Cookie）
+POST {{baseUrl}}/api/v1/auth/logout
+Accept: {{json}}
+
+### 退出后再次访问当前用户信息（预期 401）
+GET {{baseUrl}}/api/v1/me
+Accept: {{json}}
+Authorization: Bearer {{refreshedAccessToken}}
+

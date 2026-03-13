@@ -1,0 +1,391 @@
+Table users {
+  id uuid [primary key]
+  username varchar(32) [not null, note: '用户名']
+  email varchar(255) [not null, unique, note: '邮箱']
+  password_hash text [not null, note: '密码哈希']
+  is_active boolean [not null, default: true, note: '是否激活']
+  created_at timestamptz [not null, default: `NOW()`]
+  updated_at timestamptz [not null, default: `NOW()`]
+}
+
+Table novels {
+  id integer [primary key]
+  user_id uuid [not null, note: '所属用户ID']
+  name text [not null, note: '书名']
+  description text [note: '作品简介']
+  genre text [note: '题材类型，如玄幻、都市、科幻']
+  topic text [note: '主题/核心母题']
+  worldview text [note: '世界观概述']
+  outline text [note: '全书总纲']
+  protagonist_id integer [note: '主角角色ID']
+  status text [default: 'draft', note: 'draft / ongoing / completed / paused']
+  total_chapters integer [default: 0, note: '预计或实际章节数']
+  created_at datetime
+  updated_at datetime
+}
+
+Table outlines {
+  id integer [primary key]
+  novel_id integer [not null]
+  chapter_index integer [not null, note: '第几章']
+  title text [note: '章节标题']
+  summary text [note: '本章大纲']
+  goal text [note: '本章目标']
+  conflict text [note: '本章冲突']
+  turning_point text [note: '本章转折']
+  result text [note: '本章结果']
+  foreshadowing text [note: '本章埋下的伏笔摘要']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    (novel_id, chapter_index) [unique]
+  }
+}
+
+Table chapters {
+  id integer [primary key]
+  novel_id integer [not null]
+  outline_id integer [note: '对应章节大纲ID']
+  chapter_index integer [not null, note: '章节序号']
+  title text [note: '章节标题']
+  summary text [note: '章节摘要']
+  main_text text [note: '正文']
+  word_count integer [default: 0]
+  status text [default: 'draft', note: 'draft / generated / revised / published']
+  version integer [default: 1, note: '当前版本号']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    (novel_id, chapter_index) [unique]
+    outline_id
+  }
+}
+
+Table chapter_versions {
+  id integer [primary key]
+  chapter_id integer [not null]
+  version integer [not null]
+  main_text text [note: '该版本正文']
+  summary text [note: '该版本摘要']
+  change_note text [note: '修改说明']
+  model_name text [note: '生成模型']
+  prompt text [note: '生成提示词']
+  created_at datetime
+
+  indexes {
+    (chapter_id, version) [unique]
+  }
+}
+
+Table forces {
+  id integer [primary key]
+  novel_id integer [not null]
+  name text [not null, note: '势力/组织名称']
+  description text [note: '势力描述']
+  ideology text [note: '理念/宗旨']
+  attitude text [note: '对主角或主角阵营的态度变化']
+  position text [note: '定位：主角阵营/反派阵营/中立']
+  leader_character_id integer [note: '首领角色ID']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    (novel_id, name) [unique]
+  }
+}
+
+Table characters {
+  id integer [primary key]
+  novel_id integer [not null]
+  name text [not null, note: '角色名']
+  gender text
+  age integer
+  identity text [note: '身份，如宗门弟子、警察、皇子']
+  nickname text [note: '别名/称号']
+  personality text [note: '性格']
+  appearance text [note: '外貌特征']
+  background text [note: '背景经历']
+  goal text [note: '角色目标']
+  secret text [note: '秘密']
+  ability text [note: '能力/技能/功法']
+  level text [note: '境界/等级']
+  force_id integer [note: '所属势力']
+  attitude_to_protagonist text [note: '对主角态度']
+  position text [note: '主角/配角/反派/路人']
+  is_protagonist boolean [default: false]
+  is_important boolean [default: false]
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    (novel_id, name)
+    force_id
+  }
+}
+
+Table character_relationships {
+  id integer [primary key]
+  novel_id integer [not null]
+  character_id integer [not null, note: '角色A']
+  related_character_id integer [not null, note: '角色B']
+  relation_type text [note: '朋友/敌人/师徒/恋人/亲属/同盟']
+  description text [note: '关系描述']
+  intimacy integer [default: 0, note: '关系强度，可正可负']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    (novel_id, character_id, related_character_id, relation_type)
+    character_id
+    related_character_id
+  }
+}
+
+Table world_settings {
+  id integer [primary key]
+  novel_id integer [not null]
+  category text [note: '设定类别：地理/历史/体系/规则/种族/宗教']
+  name text [not null, note: '设定项名称']
+  content text [note: '设定内容']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    (novel_id, category, name)
+  }
+}
+
+Table locations {
+  id integer [primary key]
+  novel_id integer [not null]
+  name text [not null]
+  parent_location_id integer [note: '上级地点']
+  description text
+  faction_id integer [note: '归属势力']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    (novel_id, name)
+    parent_location_id
+    faction_id
+  }
+}
+
+Table plot_points {
+  id integer [primary key]
+  novel_id integer [not null]
+  chapter_id integer
+  outline_id integer
+  title text [not null, note: '剧情点标题']
+  type text [note: '主线/支线/伏笔/反转/高潮']
+  content text [note: '剧情内容']
+  status text [default: 'planned', note: 'planned / used / resolved']
+  related_character_id integer
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    novel_id
+    chapter_id
+    outline_id
+    related_character_id
+  }
+}
+
+Table items {
+  id integer [primary key]
+  novel_id integer [not null]
+  name text [not null, note: '道具名称']
+  category text [note: '道具类别：武器/法宝/药剂/证物/信物/装备/材料/货币/钥匙等']
+  rarity text [note: '稀有度：common / uncommon / rare / epic / legendary']
+  description text [note: '道具描述']
+  origin text [note: '来源或来历']
+  ability text [note: '功能/效果']
+  usage_rule text [note: '使用规则或限制']
+  side_effect text [note: '副作用']
+  current_owner_character_id integer [note: '当前持有角色']
+  current_owner_force_id integer [note: '当前所属势力']
+  current_location_id integer [note: '当前所在地点']
+  status text [default: 'idle', note: 'idle / equipped / used / cooling / damaged / broken / lost / sealed / consumed / destroyed']
+  cooldown_remaining integer [default: 0, note: '剩余冷却时间，单位可由业务约定，如小时/天/章节']
+  max_cooldown integer [default: 0, note: '最大冷却值']
+  durability integer [default: 100, note: '耐久度']
+  max_durability integer [default: 100, note: '最大耐久度']
+  level text [note: '等级/阶位']
+  is_plot_item boolean [default: false, note: '是否关键剧情道具']
+  first_appearance_chapter_id integer [note: '首次登场章节']
+  notes text [note: '备注']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    novel_id
+    current_owner_character_id
+    current_owner_force_id
+    current_location_id
+    first_appearance_chapter_id
+    (novel_id, name)
+    (novel_id, status)
+    (novel_id, is_plot_item)
+  }
+}
+
+Table item_state_logs {
+  id integer [primary key]
+  novel_id integer [not null]
+  item_id integer [not null]
+  chapter_id integer [note: '发生变化的章节']
+  from_status text [note: '变更前状态']
+  to_status text [note: '变更后状态']
+  action text [note: '触发动作：获得/装备/使用/冷却/修复/遗失/找回/摧毁/转移']
+  actor_character_id integer [note: '触发变更的角色']
+  from_owner_character_id integer [note: '变更前持有者']
+  to_owner_character_id integer [note: '变更后持有者']
+  from_location_id integer [note: '变更前地点']
+  to_location_id integer [note: '变更后地点']
+  cooldown_remaining integer [default: 0, note: '变更后剩余冷却']
+  durability integer [note: '变更后耐久']
+  note text [note: '补充说明']
+  created_at datetime
+
+  indexes {
+    novel_id
+    item_id
+    chapter_id
+    actor_character_id
+    from_owner_character_id
+    to_owner_character_id
+  }
+}
+
+Table foreshadowings {
+  id integer [primary key]
+  novel_id integer [not null]
+  title text [not null, note: '伏笔标题']
+  content text [not null, note: '伏笔内容']
+  category text [note: '伏笔类型：人物/设定/物品/事件/身份/阴谋']
+  importance text [default: 'medium', note: 'low / medium / high / critical']
+  source_outline_id integer [note: '最初埋设于哪个大纲']
+  source_chapter_id integer [note: '最初埋设于哪一章']
+  source_text_excerpt text [note: '埋设时的原文片段']
+  expected_payoff text [note: '预期如何回收']
+  payoff_outline_id integer [note: '计划在哪个大纲回收']
+  payoff_chapter_id integer [note: '计划在哪一章回收']
+  actual_payoff_text text [note: '实际回收内容']
+  status text [default: 'planted', note: 'planted / pending / paid_off / abandoned']
+  related_character_id integer [note: '关联角色']
+  related_item_id integer [note: '关联道具']
+  notes text [note: '备注']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    novel_id
+    source_outline_id
+    source_chapter_id
+    payoff_outline_id
+    payoff_chapter_id
+    related_character_id
+    related_item_id
+    (novel_id, status)
+    (novel_id, importance)
+  }
+}
+
+Table writing_configs {
+  id integer [primary key]
+  novel_id integer [not null, unique]
+  language text [default: 'zh-CN']
+  style text [note: '文风，如热血、轻松、压抑']
+  tense text [note: '时态/叙述风格']
+  perspective text [note: '第一人称/第三人称']
+  target_words_per_chapter integer [default: 3000]
+  model_name text [note: '默认模型']
+  temperature decimal [note: '生成参数']
+  extra_prompt text [note: '全局补充提示词']
+  created_at datetime
+  updated_at datetime
+}
+
+Table generation_logs {
+  id integer [primary key]
+  novel_id integer [not null]
+  chapter_id integer
+  outline_id integer
+  action text [note: '生成类型：生成大纲/扩写章节/润色/续写']
+  input_prompt text
+  output_text text
+  model_name text
+  status text [note: 'success / failed']
+  error_message text
+  created_at datetime
+
+  indexes {
+    novel_id
+    chapter_id
+    outline_id
+    (novel_id, action)
+    (novel_id, status)
+  }
+}
+
+Ref novel_user: novels.user_id > users.id
+Ref novel_outlines: outlines.novel_id > novels.id
+Ref novel_chapters: chapters.novel_id > novels.id
+Ref chapter_outline: chapters.outline_id > outlines.id
+
+Ref chapter_version_ref: chapter_versions.chapter_id > chapters.id
+
+Ref novel_forces: forces.novel_id > novels.id
+Ref force_leader: forces.leader_character_id > characters.id
+
+Ref novel_characters: characters.novel_id > novels.id
+Ref character_force: characters.force_id > forces.id
+Ref novel_protagonist: novels.protagonist_id > characters.id
+
+Ref novel_relationships: character_relationships.novel_id > novels.id
+Ref rel_character_a: character_relationships.character_id > characters.id
+Ref rel_character_b: character_relationships.related_character_id > characters.id
+
+Ref novel_world_settings: world_settings.novel_id > novels.id
+
+Ref novel_locations: locations.novel_id > novels.id
+Ref parent_location: locations.parent_location_id > locations.id
+Ref location_force: locations.faction_id > forces.id
+
+Ref novel_plot_points: plot_points.novel_id > novels.id
+Ref plot_chapter: plot_points.chapter_id > chapters.id
+Ref plot_outline: plot_points.outline_id > outlines.id
+Ref plot_character: plot_points.related_character_id > characters.id
+
+Ref novel_items: items.novel_id > novels.id
+Ref item_owner_character: items.current_owner_character_id > characters.id
+Ref item_owner_force: items.current_owner_force_id > forces.id
+Ref item_location: items.current_location_id > locations.id
+Ref item_first_appearance: items.first_appearance_chapter_id > chapters.id
+
+Ref novel_item_logs: item_state_logs.novel_id > novels.id
+Ref item_log_item: item_state_logs.item_id > items.id
+Ref item_log_chapter: item_state_logs.chapter_id > chapters.id
+Ref item_log_actor: item_state_logs.actor_character_id > characters.id
+Ref item_log_from_owner: item_state_logs.from_owner_character_id > characters.id
+Ref item_log_to_owner: item_state_logs.to_owner_character_id > characters.id
+Ref item_log_from_location: item_state_logs.from_location_id > locations.id
+Ref item_log_to_location: item_state_logs.to_location_id > locations.id
+
+Ref novel_foreshadowings: foreshadowings.novel_id > novels.id
+Ref foreshadowing_source_outline: foreshadowings.source_outline_id > outlines.id
+Ref foreshadowing_source_chapter: foreshadowings.source_chapter_id > chapters.id
+Ref foreshadowing_payoff_outline: foreshadowings.payoff_outline_id > outlines.id
+Ref foreshadowing_payoff_chapter: foreshadowings.payoff_chapter_id > chapters.id
+Ref foreshadowing_character: foreshadowings.related_character_id > characters.id
+Ref foreshadowing_item: foreshadowings.related_item_id > items.id
+
+Ref novel_configs: writing_configs.novel_id > novels.id
+
+Ref novel_logs: generation_logs.novel_id > novels.id
+Ref log_chapter: generation_logs.chapter_id > chapters.id
+Ref log_outline: generation_logs.outline_id > outlines.id
