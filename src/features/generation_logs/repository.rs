@@ -1,0 +1,67 @@
+use sqlx::PgPool;
+
+use crate::common::error::AppResult;
+
+use super::model::GenerationLog;
+
+#[derive(Debug, Clone)]
+pub struct GenerationLogRepository {
+    db: PgPool,
+}
+
+impl GenerationLogRepository {
+    pub fn new(db: PgPool) -> Self {
+        Self { db }
+    }
+
+    pub async fn create(
+        &self,
+        novel_id: i32,
+        chapter_id: Option<i32>,
+        outline_id: Option<i32>,
+        action: Option<&str>,
+        input_prompt: Option<&str>,
+        output_text: Option<&str>,
+        model_name: Option<&str>,
+        status: Option<&str>,
+        error_message: Option<&str>,
+    ) -> AppResult<GenerationLog> {
+        sqlx::query_as::<_, GenerationLog>(
+            r#"INSERT INTO generation_logs (
+                novel_id, chapter_id, outline_id, action, input_prompt, output_text,
+                model_name, status, error_message
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(chapter_id)
+        .bind(outline_id)
+        .bind(action)
+        .bind(input_prompt)
+        .bind(output_text)
+        .bind(model_name)
+        .bind(status)
+        .bind(error_message)
+        .fetch_one(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn find_by_id(&self, id: i32) -> AppResult<Option<GenerationLog>> {
+        sqlx::query_as::<_, GenerationLog>("SELECT * FROM generation_logs WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<GenerationLog>> {
+        sqlx::query_as::<_, GenerationLog>(
+            "SELECT * FROM generation_logs WHERE novel_id = $1 ORDER BY created_at DESC",
+        )
+        .bind(novel_id)
+        .fetch_all(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+}

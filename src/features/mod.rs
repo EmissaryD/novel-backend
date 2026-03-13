@@ -1,6 +1,17 @@
 pub mod auth;
+pub mod chapters;
+pub mod characters;
+pub mod forces;
+pub mod foreshadowings;
+pub mod generation_logs;
+pub mod items;
+pub mod locations;
+pub mod novels;
+pub mod outlines;
+pub mod plot_points;
 pub mod system;
 pub mod users;
+pub mod world_settings;
 
 use std::sync::Arc;
 
@@ -13,5 +24,28 @@ pub fn app_router(state: Arc<AppState>) -> Router {
         .merge(system::routes())
         .nest("/api/v1/auth", auth::routes())
         .nest("/api/v1", users::routes())
+        .nest("/api/v1/novels/:novel_id/characters", characters::routes())
+        .nest("/api/v1/novels/:novel_id/forces", forces::routes())
+        .nest("/api/v1/novels/:novel_id/outlines", outlines::routes())
+        .nest("/api/v1/novels/:novel_id/chapters", chapters::routes())
+        .nest(
+            "/api/v1/novels/:novel_id/world-settings",
+            world_settings::routes(),
+        )
+        .nest("/api/v1/novels/:novel_id/locations", locations::routes())
+        .nest("/api/v1/novels/:novel_id/items", items::routes())
+        .nest(
+            "/api/v1/novels/:novel_id/plot-points",
+            plot_points::routes(),
+        )
+        .nest(
+            "/api/v1/novels/:novel_id/foreshadowings",
+            foreshadowings::routes(),
+        )
+        .nest(
+            "/api/v1/novels/:novel_id/generation-logs",
+            generation_logs::routes(),
+        )
+        .merge(novels::routes())
         .with_state(state)
 }

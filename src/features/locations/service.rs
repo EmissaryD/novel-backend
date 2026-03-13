@@ -1,0 +1,118 @@
+use uuid::Uuid;
+use validator::Validate;
+
+use crate::common::error::{AppError, AppResult};
+
+use super::{
+    dto::{CreateLocationRequest, UpdateLocationRequest},
+    model::LocationDto,
+    repository::LocationRepository,
+};
+use crate::features::novels::NovelRepository;
+
+#[derive(Clone)]
+pub struct LocationService {
+    repo: LocationRepository,
+    novel_repo: NovelRepository,
+}
+
+impl LocationService {
+    pub fn new(repo: LocationRepository, novel_repo: NovelRepository) -> Self {
+        Self { repo, novel_repo }
+    }
+
+    pub async fn create(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: CreateLocationRequest,
+    ) -> AppResult<LocationDto> {
+        req.validate().map_err(AppError::validation)?;
+        self.ensure_novel_owner(user_id, novel_id).await?;
+        let location = self
+            .repo
+            .create(
+                novel_id,
+                &req.name,
+                req.parent_location_id,
+                req.description.as_deref(),
+                req.faction_id,
+            )
+            .await?;
+        Ok(location.into())
+    }
+
+    pub async fn get(&self, user_id: Uuid, novel_id: i32, id: i32) -> AppResult<LocationDto> {
+        self.ensure_novel_owner(user_id, novel_id).await?;
+        let location = self
+            .repo
+            .find_by_id(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("地点不存在"))?;
+        if location.novel_id != novel_id {
+            return Err(AppError::not_found("地点不存在"));
+        }
+        Ok(location.into())
+    }
+
+    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<LocationDto>> {
+        self.ensure_novel_owner(user_id, novel_id).await?;
+        let locations = self.repo.list_by_novel(novel_id).await?;
+        Ok(locations.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn update(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        id: i32,
+        req: UpdateLocationRequest,
+    ) -> AppResult<LocationDto> {
+        req.validate().map_err(AppError::validation)?;
+        self.ensure_novel_owner(user_id, novel_id).await?;
+        let existing = self
+            .repo
+            .find_by_id(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("地点不存在"))?;
+        if existing.novel_id != novel_id {
+            return Err(AppError::not_found("地点不存在"));
+        }
+        let location = self
+            .repo
+            .update(
+                id,
+                req.name.as_deref(),
+                req.parent_location_id,
+                req.description.as_deref(),
+                req.faction_id,
+            )
+            .await?;
+        Ok(location.into())
+    }
+
+    pub async fn delete(&self, user_id: Uuid, novel_id: i32, id: i32) -> AppResult<()> {
+        self.ensure_novel_owner(user_id, novel_id).await?;
+        let existing = self
+            .repo
+            .find_by_id(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("地点不存在"))?;
+        if existing.novel_id != novel_id {
+            return Err(AppError::not_found("地点不存在"));
+        }
+        self.repo.delete(id).await
+    }
+
+    async fn ensure_novel_owner(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {
+        let novel = self
+            .novel_repo
+            .find_by_id(novel_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("小说不存在"))?;
+        if novel.user_id != user_id {
+            return Err(AppError::forbidden("无权操作该小说"));
+        }
+        Ok(())
+    }
+}

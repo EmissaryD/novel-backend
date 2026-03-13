@@ -12,6 +12,7 @@ pub struct AppConfig {
     pub redis: RedisConfig,
     pub auth: AuthConfig,
     pub cors: CorsConfig,
+    pub ai: AiConfig,
 }
 
 impl fmt::Debug for AppConfig {
@@ -25,6 +26,7 @@ impl fmt::Debug for AppConfig {
             .field("redis", &self.redis)
             .field("auth", &self.auth)
             .field("cors", &self.cors)
+            .field("ai", &self.ai)
             .finish()
     }
 }
@@ -98,6 +100,23 @@ pub struct CorsConfig {
     pub allow_headers: Vec<String>,
 }
 
+#[derive(Clone)]
+pub struct AiConfig {
+    pub api_key: String,
+    pub base_url: String,
+    pub model: String,
+}
+
+impl fmt::Debug for AiConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiConfig")
+            .field("api_key", &"[REDACTED]")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
 impl AppConfig {
     pub fn from_env() -> AppResult<Self> {
         dotenvy::dotenv().ok();
@@ -148,6 +167,11 @@ impl AppConfig {
                     "APP_ALLOW_HEADERS",
                     vec!["content-type".to_string(), "authorization".to_string()],
                 ),
+            },
+            ai: AiConfig {
+                api_key: env_required("OPENAI_API_KEY")?,
+                base_url: env_or("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+                model: env_or("OPENAI_MODEL", "gpt-4o"),
             },
         })
     }

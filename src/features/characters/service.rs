@@ -1,0 +1,216 @@
+use uuid::Uuid;
+use validator::Validate;
+
+use crate::common::error::{AppError, AppResult};
+
+use super::{
+    dto::{
+        CreateCharacterRequest, CreateRelationshipRequest, UpdateCharacterRequest,
+        UpdateRelationshipRequest,
+    },
+    model::{CharacterDto, CharacterRelationshipDto},
+    repository::CharacterRepository,
+};
+
+#[derive(Clone)]
+pub struct CharacterService {
+    repo: CharacterRepository,
+    novel_repo: crate::features::novels::NovelRepository,
+}
+
+impl CharacterService {
+    pub fn new(
+        repo: CharacterRepository,
+        novel_repo: crate::features::novels::NovelRepository,
+    ) -> Self {
+        Self { repo, novel_repo }
+    }
+
+    pub async fn create(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: CreateCharacterRequest,
+    ) -> AppResult<CharacterDto> {
+        req.validate().map_err(AppError::validation)?;
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let c = self
+            .repo
+            .create(
+                novel_id,
+                &req.name,
+                req.gender.as_deref(),
+                req.age,
+                req.identity.as_deref(),
+                req.nickname.as_deref(),
+                req.personality.as_deref(),
+                req.appearance.as_deref(),
+                req.background.as_deref(),
+                req.goal.as_deref(),
+                req.secret.as_deref(),
+                req.ability.as_deref(),
+                req.level.as_deref(),
+                req.force_id,
+                req.attitude_to_protagonist.as_deref(),
+                req.position.as_deref(),
+                req.is_protagonist.unwrap_or(false),
+                req.is_important.unwrap_or(false),
+            )
+            .await?;
+        Ok(c.into())
+    }
+
+    pub async fn get(&self, user_id: Uuid, novel_id: i32, id: i32) -> AppResult<CharacterDto> {
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let c = self
+            .repo
+            .find_by_id(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色不存在"))?;
+        if c.novel_id != novel_id {
+            return Err(AppError::not_found("角色不存在"));
+        }
+        Ok(c.into())
+    }
+
+    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<CharacterDto>> {
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let list = self.repo.list_by_novel(novel_id).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn update(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        id: i32,
+        req: UpdateCharacterRequest,
+    ) -> AppResult<CharacterDto> {
+        req.validate().map_err(AppError::validation)?;
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let existing = self
+            .repo
+            .find_by_id(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色不存在"))?;
+        if existing.novel_id != novel_id {
+            return Err(AppError::not_found("角色不存在"));
+        }
+        let c = self
+            .repo
+            .update(
+                id,
+                req.name.as_deref(),
+                req.gender.as_deref(),
+                req.age,
+                req.identity.as_deref(),
+                req.nickname.as_deref(),
+                req.personality.as_deref(),
+                req.appearance.as_deref(),
+                req.background.as_deref(),
+                req.goal.as_deref(),
+                req.secret.as_deref(),
+                req.ability.as_deref(),
+                req.level.as_deref(),
+                req.force_id,
+                req.attitude_to_protagonist.as_deref(),
+                req.position.as_deref(),
+                req.is_protagonist,
+                req.is_important,
+            )
+            .await?;
+        Ok(c.into())
+    }
+
+    pub async fn delete(&self, user_id: Uuid, novel_id: i32, id: i32) -> AppResult<()> {
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let existing = self
+            .repo
+            .find_by_id(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色不存在"))?;
+        if existing.novel_id != novel_id {
+            return Err(AppError::not_found("角色不存在"));
+        }
+        self.repo.delete(id).await
+    }
+
+    // ── Relationships ──
+
+    pub async fn create_relationship(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        character_id: i32,
+        req: CreateRelationshipRequest,
+    ) -> AppResult<CharacterRelationshipDto> {
+        req.validate().map_err(AppError::validation)?;
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let r = self
+            .repo
+            .create_relationship(
+                novel_id,
+                character_id,
+                req.related_character_id,
+                req.relation_type.as_deref(),
+                req.description.as_deref(),
+                req.intimacy.unwrap_or(0),
+            )
+            .await?;
+        Ok(r.into())
+    }
+
+    pub async fn list_relationships(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        character_id: i32,
+    ) -> AppResult<Vec<CharacterRelationshipDto>> {
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let list = self.repo.list_relationships(novel_id, character_id).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn update_relationship(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        rel_id: i32,
+        req: UpdateRelationshipRequest,
+    ) -> AppResult<CharacterRelationshipDto> {
+        req.validate().map_err(AppError::validation)?;
+        self.verify_novel_owner(user_id, novel_id).await?;
+        let r = self
+            .repo
+            .update_relationship(
+                rel_id,
+                req.relation_type.as_deref(),
+                req.description.as_deref(),
+                req.intimacy,
+            )
+            .await?;
+        Ok(r.into())
+    }
+
+    pub async fn delete_relationship(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        rel_id: i32,
+    ) -> AppResult<()> {
+        self.verify_novel_owner(user_id, novel_id).await?;
+        self.repo.delete_relationship(rel_id).await
+    }
+
+    async fn verify_novel_owner(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {
+        let novel = self
+            .novel_repo
+            .find_by_id(novel_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("小说不存在"))?;
+        if novel.user_id != user_id {
+            return Err(AppError::forbidden("无权操作该小说"));
+        }
+        Ok(())
+    }
+}

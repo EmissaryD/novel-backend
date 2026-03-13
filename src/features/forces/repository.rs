@@ -1,0 +1,51 @@
+use sqlx::PgPool;
+
+use crate::common::error::AppResult;
+use super::model::Force;
+
+#[derive(Debug, Clone)]
+pub struct ForceRepository {
+    db: PgPool,
+}
+
+impl ForceRepository {
+    pub fn new(db: PgPool) -> Self {
+        Self { db }
+    }
+
+    pub async fn create(&self, novel_id: i32, name: &str, description: Option<&str>, ideology: Option<&str>, attitude: Option<&str>, position: Option<&str>, leader_character_id: Option<i32>) -> AppResult<Force> {
+        sqlx::query_as::<_, Force>(
+            r#"INSERT INTO forces (novel_id, name, description, ideology, attitude, position, leader_character_id)
+               VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *"#,
+        )
+        .bind(novel_id).bind(name).bind(description).bind(ideology).bind(attitude).bind(position).bind(leader_character_id)
+        .fetch_one(&self.db).await.map_err(Into::into)
+    }
+
+    pub async fn find_by_id(&self, id: i32) -> AppResult<Option<Force>> {
+        sqlx::query_as::<_, Force>("SELECT * FROM forces WHERE id = $1")
+            .bind(id).fetch_optional(&self.db).await.map_err(Into::into)
+    }
+
+    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<Force>> {
+        sqlx::query_as::<_, Force>("SELECT * FROM forces WHERE novel_id = $1 ORDER BY id")
+            .bind(novel_id).fetch_all(&self.db).await.map_err(Into::into)
+    }
+
+    pub async fn update(&self, id: i32, name: Option<&str>, description: Option<&str>, ideology: Option<&str>, attitude: Option<&str>, position: Option<&str>, leader_character_id: Option<i32>) -> AppResult<Force> {
+        sqlx::query_as::<_, Force>(
+            r#"UPDATE forces SET
+                name = COALESCE($2, name), description = COALESCE($3, description),
+                ideology = COALESCE($4, ideology), attitude = COALESCE($5, attitude),
+                position = COALESCE($6, position), leader_character_id = COALESCE($7, leader_character_id)
+               WHERE id = $1 RETURNING *"#,
+        )
+        .bind(id).bind(name).bind(description).bind(ideology).bind(attitude).bind(position).bind(leader_character_id)
+        .fetch_one(&self.db).await.map_err(Into::into)
+    }
+
+    pub async fn delete(&self, id: i32) -> AppResult<()> {
+        sqlx::query("DELETE FROM forces WHERE id = $1").bind(id).execute(&self.db).await?;
+        Ok(())
+    }
+}

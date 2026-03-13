@@ -1,0 +1,164 @@
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::common::error::AppResult;
+
+use super::model::{Novel, WritingConfig};
+
+#[derive(Debug, Clone)]
+pub struct NovelRepository {
+    db: PgPool,
+}
+
+impl NovelRepository {
+    pub fn new(db: PgPool) -> Self {
+        Self { db }
+    }
+
+    pub async fn create(
+        &self,
+        user_id: Uuid,
+        name: &str,
+        description: Option<&str>,
+        genre: Option<&str>,
+        topic: Option<&str>,
+        worldview: Option<&str>,
+        outline: Option<&str>,
+        total_chapters: i32,
+    ) -> AppResult<Novel> {
+        sqlx::query_as::<_, Novel>(
+            r#"INSERT INTO novels (user_id, name, description, genre, topic, worldview, outline, total_chapters)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               RETURNING *"#,
+        )
+        .bind(user_id)
+        .bind(name)
+        .bind(description)
+        .bind(genre)
+        .bind(topic)
+        .bind(worldview)
+        .bind(outline)
+        .bind(total_chapters)
+        .fetch_one(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn find_by_id(&self, id: i32) -> AppResult<Option<Novel>> {
+        sqlx::query_as::<_, Novel>("SELECT * FROM novels WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn list_by_user(&self, user_id: Uuid) -> AppResult<Vec<Novel>> {
+        sqlx::query_as::<_, Novel>(
+            "SELECT * FROM novels WHERE user_id = $1 ORDER BY updated_at DESC",
+        )
+        .bind(user_id)
+        .fetch_all(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn update(
+        &self,
+        id: i32,
+        name: Option<&str>,
+        description: Option<&str>,
+        genre: Option<&str>,
+        topic: Option<&str>,
+        worldview: Option<&str>,
+        outline: Option<&str>,
+        protagonist_id: Option<i32>,
+        status: Option<&str>,
+        total_chapters: Option<i32>,
+    ) -> AppResult<Novel> {
+        sqlx::query_as::<_, Novel>(
+            r#"UPDATE novels SET
+                name = COALESCE($2, name),
+                description = COALESCE($3, description),
+                genre = COALESCE($4, genre),
+                topic = COALESCE($5, topic),
+                worldview = COALESCE($6, worldview),
+                outline = COALESCE($7, outline),
+                protagonist_id = COALESCE($8, protagonist_id),
+                status = COALESCE($9, status),
+                total_chapters = COALESCE($10, total_chapters)
+               WHERE id = $1
+               RETURNING *"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(description)
+        .bind(genre)
+        .bind(topic)
+        .bind(worldview)
+        .bind(outline)
+        .bind(protagonist_id)
+        .bind(status)
+        .bind(total_chapters)
+        .fetch_one(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    pub async fn delete(&self, id: i32) -> AppResult<()> {
+        sqlx::query("DELETE FROM novels WHERE id = $1")
+            .bind(id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    // ── WritingConfig ──
+
+    pub async fn get_writing_config(&self, novel_id: i32) -> AppResult<Option<WritingConfig>> {
+        sqlx::query_as::<_, WritingConfig>("SELECT * FROM writing_configs WHERE novel_id = $1")
+            .bind(novel_id)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn upsert_writing_config(
+        &self,
+        novel_id: i32,
+        language: Option<&str>,
+        style: Option<&str>,
+        tense: Option<&str>,
+        perspective: Option<&str>,
+        target_words_per_chapter: Option<i32>,
+        model_name: Option<&str>,
+        temperature: Option<rust_decimal::Decimal>,
+        extra_prompt: Option<&str>,
+    ) -> AppResult<WritingConfig> {
+        sqlx::query_as::<_, WritingConfig>(
+            r#"INSERT INTO writing_configs (novel_id, language, style, tense, perspective, target_words_per_chapter, model_name, temperature, extra_prompt)
+               VALUES ($1, COALESCE($2, 'zh-CN'), $3, $4, $5, COALESCE($6, 3000), $7, $8, $9)
+               ON CONFLICT (novel_id) DO UPDATE SET
+                 language = COALESCE($2, writing_configs.language),
+                 style = COALESCE($3, writing_configs.style),
+                 tense = COALESCE($4, writing_configs.tense),
+                 perspective = COALESCE($5, writing_configs.perspective),
+                 target_words_per_chapter = COALESCE($6, writing_configs.target_words_per_chapter),
+                 model_name = COALESCE($7, writing_configs.model_name),
+                 temperature = COALESCE($8, writing_configs.temperature),
+                 extra_prompt = COALESCE($9, writing_configs.extra_prompt)
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(language)
+        .bind(style)
+        .bind(tense)
+        .bind(perspective)
+        .bind(target_words_per_chapter)
+        .bind(model_name)
+        .bind(temperature)
+        .bind(extra_prompt)
+        .fetch_one(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+}

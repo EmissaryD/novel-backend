@@ -1,0 +1,135 @@
+use uuid::Uuid;
+use validator::Validate;
+
+use crate::common::error::{AppError, AppResult};
+
+use super::{
+    dto::{CreateNovelRequest, UpdateNovelRequest, UpsertWritingConfigRequest},
+    model::{NovelDetail, NovelSummary, WritingConfigDto},
+    repository::NovelRepository,
+};
+
+#[derive(Clone)]
+pub struct NovelService {
+    repo: NovelRepository,
+}
+
+impl NovelService {
+    pub fn new(repo: NovelRepository) -> Self {
+        Self { repo }
+    }
+
+    pub async fn create(&self, user_id: Uuid, req: CreateNovelRequest) -> AppResult<NovelDetail> {
+        req.validate().map_err(AppError::validation)?;
+        let novel = self
+            .repo
+            .create(
+                user_id,
+                &req.name,
+                req.description.as_deref(),
+                req.genre.as_deref(),
+                req.topic.as_deref(),
+                req.worldview.as_deref(),
+                req.outline.as_deref(),
+                req.total_chapters.unwrap_or(0),
+            )
+            .await?;
+        Ok(novel.into())
+    }
+
+    pub async fn get(&self, user_id: Uuid, novel_id: i32) -> AppResult<NovelDetail> {
+        let novel = self.find_owned(user_id, novel_id).await?;
+        Ok(novel.into())
+    }
+
+    pub async fn list(&self, user_id: Uuid) -> AppResult<Vec<NovelSummary>> {
+        let novels = self.repo.list_by_user(user_id).await?;
+        Ok(novels.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn update(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: UpdateNovelRequest,
+    ) -> AppResult<NovelDetail> {
+        req.validate().map_err(AppError::validation)?;
+        self.find_owned(user_id, novel_id).await?;
+        let novel = self
+            .repo
+            .update(
+                novel_id,
+                req.name.as_deref(),
+                req.description.as_deref(),
+                req.genre.as_deref(),
+                req.topic.as_deref(),
+                req.worldview.as_deref(),
+                req.outline.as_deref(),
+                req.protagonist_id,
+                req.status.as_deref(),
+                req.total_chapters,
+            )
+            .await?;
+        Ok(novel.into())
+    }
+
+    pub async fn delete(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {
+        self.find_owned(user_id, novel_id).await?;
+        self.repo.delete(novel_id).await
+    }
+
+    // ── WritingConfig ──
+
+    pub async fn get_writing_config(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+    ) -> AppResult<WritingConfigDto> {
+        self.find_owned(user_id, novel_id).await?;
+        let config = self
+            .repo
+            .get_writing_config(novel_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("写作配置不存在"))?;
+        Ok(config.into())
+    }
+
+    pub async fn upsert_writing_config(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: UpsertWritingConfigRequest,
+    ) -> AppResult<WritingConfigDto> {
+        req.validate().map_err(AppError::validation)?;
+        self.find_owned(user_id, novel_id).await?;
+        let config = self
+            .repo
+            .upsert_writing_config(
+                novel_id,
+                req.language.as_deref(),
+                req.style.as_deref(),
+                req.tense.as_deref(),
+                req.perspective.as_deref(),
+                req.target_words_per_chapter,
+                req.model_name.as_deref(),
+                req.temperature,
+                req.extra_prompt.as_deref(),
+            )
+            .await?;
+        Ok(config.into())
+    }
+
+    // ── helpers ──
+
+    async fn find_owned(&self, user_id: Uuid, novel_id: i32) -> AppResult<super::model::Novel> {
+        let novel = self
+            .repo
+            .find_by_id(novel_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("小说不存在"))?;
+        if novel.user_id != user_id {
+            return Err(AppError::forbidden("无权操作该小说"));
+        }
+        Ok(novel)
+    }
+}
