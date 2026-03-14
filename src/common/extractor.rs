@@ -15,6 +15,7 @@ pub struct CurrentUser {
     pub email: String,
     pub username: String,
     pub session_id: String,
+    pub is_admin: bool,
 }
 
 impl FromRequestParts<Arc<AppState>> for CurrentUser {
@@ -44,12 +45,19 @@ impl FromRequestParts<Arc<AppState>> for CurrentUser {
 }
 
 impl CurrentUser {
-    pub fn new(user_id: Uuid, email: String, username: String, session_id: String) -> Self {
+    pub fn new(
+        user_id: Uuid,
+        email: String,
+        username: String,
+        session_id: String,
+        is_admin: bool,
+    ) -> Self {
         Self {
             user_id,
             email,
             username,
             session_id,
+            is_admin,
         }
     }
 }

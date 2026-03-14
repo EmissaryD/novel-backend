@@ -32,7 +32,7 @@ impl UserRepo for UserRepository {
     async fn find_by_email(&self, email: &str) -> AppResult<Option<User>> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, is_active, created_at, updated_at
+            SELECT id, username, email, password_hash, is_active, is_admin, created_at, updated_at
             FROM users
             WHERE email = $1
             "#,
@@ -46,7 +46,7 @@ impl UserRepo for UserRepository {
     async fn find_by_id(&self, id: Uuid) -> AppResult<Option<User>> {
         sqlx::query_as::<_, User>(
             r#"
-            SELECT id, username, email, password_hash, is_active, created_at, updated_at
+            SELECT id, username, email, password_hash, is_active, is_admin, created_at, updated_at
             FROM users
             WHERE id = $1
             "#,
@@ -65,9 +65,9 @@ impl UserRepo for UserRepository {
     ) -> AppResult<User> {
         sqlx::query_as::<_, User>(
             r#"
-            INSERT INTO users (id, username, email, password_hash, is_active)
-            VALUES ($1, $2, $3, $4, TRUE)
-            RETURNING id, username, email, password_hash, is_active, created_at, updated_at
+            INSERT INTO users (id, username, email, password_hash, is_active, is_admin)
+            VALUES ($1, $2, $3, $4, TRUE, FALSE)
+            RETURNING id, username, email, password_hash, is_active, is_admin, created_at, updated_at
             "#,
         )
         .bind(Uuid::new_v4())

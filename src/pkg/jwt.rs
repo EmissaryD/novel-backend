@@ -1,4 +1,4 @@
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use time::OffsetDateTime;
 
 use crate::{
@@ -40,6 +40,7 @@ impl JwtService {
             sid: session_id.to_string(),
             email: user.email.clone(),
             username: user.username.clone(),
+            is_admin: user.is_admin,
             iss: self.issuer.clone(),
             aud: self.audience.clone(),
             iat: now as usize,

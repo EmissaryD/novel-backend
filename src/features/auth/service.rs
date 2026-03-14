@@ -10,6 +10,7 @@ use crate::{
     },
     features::{
         auth::{AuthResponse, LoginRequest, RegisterRequest, SESSION_AUTH_KEY, SessionAuth},
+        system::{ALLOW_REGISTRATION, SharedSystemSettingRepository},
         users::{SharedUserRepository, UserProfile},
     },
     pkg::{crypto, jwt::JwtService},
@@ -18,6 +19,7 @@ use crate::{
 #[derive(Clone)]
 pub struct AuthService {
     user_repository: SharedUserRepository,
+    setting_repository: SharedSystemSettingRepository,
     jwt: JwtService,
     session_ttl_secs: i64,
 }
@@ -25,11 +27,13 @@ pub struct AuthService {
 impl AuthService {
     pub fn new(
         user_repository: SharedUserRepository,
+        setting_repository: SharedSystemSettingRepository,
         jwt: JwtService,
         session_ttl_secs: i64,
     ) -> Self {
         Self {
             user_repository,
+            setting_repository,
             jwt,
             session_ttl_secs,
         }
@@ -37,6 +41,15 @@ impl AuthService {
 
     pub async fn register(&self, payload: RegisterRequest) -> AppResult<UserProfile> {
         payload.validate().map_err(AppError::validation)?;
+
+        // 检查是否允许注册
+        let allow_setting = self.setting_repository.get(ALLOW_REGISTRATION).await?;
+        let allow_registration = allow_setting
+            .map(|s| s.value.parse::<bool>().unwrap_or(true))
+            .unwrap_or(true);
+        if !allow_registration {
+            return Err(AppError::forbidden("当前禁止新用户注册"));
+        }
 
         let email = normalize_email(&payload.email);
         if self.user_repository.find_by_email(&email).await?.is_some() {
@@ -75,6 +88,7 @@ impl AuthService {
             user_id: user.id,
             email: user.email.clone(),
             username: user.username.clone(),
+            is_admin: user.is_admin,
         };
 
         session.flush().await?;
@@ -154,6 +168,7 @@ impl AuthService {
             session_user.email,
             session_user.username,
             session_id,
+            session_user.is_admin,
         ))
     }
 

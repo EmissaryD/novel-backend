@@ -68,6 +68,39 @@ GET {{baseUrl}}/api/v1/me
 Accept: {{json}}
 Authorization: Bearer {{refreshedAccessToken}}
 
+
+
+# ============================================================
+# 系统设置（管理员功能）
+# ============================================================
+
+### 获取注册开关设置
+GET {{baseUrl}}/api/v1/settings/allow_registration
+Accept: {{json}}
+
+### 设置允许注册（需要管理员权限）
+PUT {{baseUrl}}/api/v1/settings/allow_registration
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "value": "true"
+}
+
+### 设置禁止注册（需要管理员权限）
+PUT {{baseUrl}}/api/v1/settings/allow_registration
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "value": "false"
+}
+
+
+
+
 # ============================================================
 # 小说管理
 # ============================================================
@@ -691,4 +724,3 @@ Authorization: Bearer {{accessToken}}
 DELETE {{baseUrl}}/api/v1/novels/{{novelId}}
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
-

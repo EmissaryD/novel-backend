@@ -37,6 +37,7 @@ pub struct SessionAuth {
     pub user_id: Uuid,
     pub email: String,
     pub username: String,
+    pub is_admin: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +46,7 @@ pub struct AccessClaims {
     pub sid: String,
     pub email: String,
     pub username: String,
+    pub is_admin: bool,
     pub iss: String,
     pub aud: String,
     pub iat: usize,

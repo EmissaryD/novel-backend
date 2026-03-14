@@ -16,6 +16,7 @@ use crate::{
         novels::NovelService,
         outlines::OutlineService,
         plot_points::PlotPointService,
+        system::{SystemService, SystemSettingRepository},
         users::{SharedUserRepository, UserRepository, UserService},
         world_settings::WorldSettingService,
     },
@@ -38,6 +39,7 @@ pub struct AppState {
     pub plot_points: PlotPointService,
     pub foreshadowings: ForeshadowingService,
     pub generation_logs: GenerationLogService,
+    pub system: SystemService,
 }
 
 impl AppState {
@@ -66,7 +68,14 @@ impl AppState {
             crate::features::generation_logs::GenerationLogRepository::new(db.clone());
 
         let users = UserService::new(user_repository.clone());
-        let auth = AuthService::new(user_repository, jwt_service, config.auth.session_ttl_secs);
+        let setting_repo = Arc::new(SystemSettingRepository::new(db.clone()));
+        let auth = AuthService::new(
+            user_repository,
+            setting_repo.clone(),
+            jwt_service,
+            config.auth.session_ttl_secs,
+        );
+        let system = SystemService::new(setting_repo);
         let novels = NovelService::new(novel_repo.clone());
         let outlines = OutlineService::new(outline_repo.clone(), novel_repo.clone());
         let chapters = ChapterService::new(chapter_repo.clone(), novel_repo.clone());
@@ -94,6 +103,7 @@ impl AppState {
             plot_points,
             foreshadowings,
             generation_logs,
+            system,
         }
     }
 }

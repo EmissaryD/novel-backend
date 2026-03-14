@@ -4,6 +4,7 @@ Table users {
   email varchar(255) [not null, unique, note: '邮箱']
   password_hash text [not null, note: '密码哈希']
   is_active boolean [not null, default: true, note: '是否激活']
+  is_admin boolean [not null, default: false, note: '是否管理员']
   created_at timestamptz [not null, default: `NOW()`]
   updated_at timestamptz [not null, default: `NOW()`]
 }
@@ -330,6 +331,14 @@ Table generation_logs {
     (novel_id, action)
     (novel_id, status)
   }
+}
+
+Table system_settings {
+  key varchar(64) [primary key, note: '设置键名']
+  value text [not null, note: '设置值']
+  description text [note: '设置描述']
+  created_at timestamptz [not null, default: `NOW()`]
+  updated_at timestamptz [not null, default: `NOW()`]
 }
 
 Ref novel_user: novels.user_id > users.id

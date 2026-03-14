@@ -10,6 +10,7 @@ pub struct User {
     pub email: String,
     pub password_hash: String,
     pub is_active: bool,
+    pub is_admin: bool,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
 }
@@ -20,6 +21,7 @@ pub struct UserProfile {
     pub username: String,
     pub email: String,
     pub is_active: bool,
+    pub is_admin: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -33,6 +35,7 @@ impl From<User> for UserProfile {
             username: value.username,
             email: value.email,
             is_active: value.is_active,
+            is_admin: value.is_admin,
             created_at: value.created_at,
             updated_at: value.updated_at,
         }
