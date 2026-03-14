@@ -1,111 +1,214 @@
-# novel
+# Novel - AI 小说创作后端
 
-快速创建一个集成Axum + sqlx + Postgres + Redis的后端脚手架模板。
+基于 Rust + Axum 的 AI 辅助小说创作平台后端服务。
+
+## 功能特性
+
+### 核心模块
+
+| 模块 | 说明 |
+|------|------|
+| **Novels** | 小说管理，包含基本信息、世界观、大纲概述 |
+| **Outlines** | 章节大纲管理，规划每章的目标、冲突、转折 |
+| **Chapters** | 章节正文管理，支持多版本历史 |
+| **Characters** | 角色管理，包含性格、背景、能力等详细设定 |
+| **Forces** | 势力/组织管理 |
+| **Locations** | 地点管理，支持层级关系 |
+| **Items** | 道具管理，包含状态、稀有度等属性 |
+| **Plot Points** | 剧情点管理，追踪主线/支线发展 |
+| **Foreshadowings** | 伏笔管理，记录埋设与回收 |
+| **World Settings** | 世界观设定，分类管理各类设定 |
+| **Generation Logs** | AI 生成日志，记录每次生成内容 |
 
 
-## 模板使用
+## 技术栈
 
-1. 安装 `cargo-generate`
-
-```bash
-cargo install cargo-generate
-```
-
-2. 使用模板生成项目
-
-```bash
-cargo generate --git <template-repo-url> --name my-service
-```
-
-如果你已经在本地有模板目录，也可以直接：
-
-```bash
-cargo generate --path . --name my-service
-```
-
-生成后，以下内容会自动替换为你的项目名：
-
-- `Cargo.toml` 中的包名
-- `.env.example` 中的 `APP_NAME`、JWT 默认值、数据库名
-- `Dockerfile` 中的二进制名
-- `compose.yaml` 中的镜像名、容器名、数据库名
-
-## 设计目标
-
-- 以 `features/auth`、`features/users`、`features/system` 为核心的 feature-based 结构
-- 使用 `sqlx` 连接 PostgreSQL，并通过 `migrations/` 管理结构变更
-- 使用 Redis 托管 `tower-sessions` 会话
-- 使用 JWT 作为访问令牌，访问令牌与 Redis Session 绑定
-- 提供统一响应体、统一错误处理、基础认证流与用户流
-
-## 目录结构
-
-```text
-src
-├─app.rs                  # 应用装配
-├─common                  # 通用响应、错误、提取器
-├─config                  # 环境变量配置
-├─features
-│ ├─auth                  # 登录、注册、JWT/Session 鉴权
-│ ├─system                # 健康检查等系统接口
-│ └─users                 # 用户资料与 users 表访问
-├─middleware              # CORS 等中间件构建
-├─pkg                     # JWT、密码学等基础能力
-└─state.rs                # 全局应用状态
-migrations                # sqlx migrations
-sql                       # 结构预览 SQL
-```
-
-## 已提供接口
-
-- `GET /health`
-- `POST /api/v1/auth/register`
-- `POST /api/v1/auth/login`
-- `POST /api/v1/auth/refresh`
-- `POST /api/v1/auth/logout`
-- `GET /api/v1/me`
-
-## 认证设计
-
-1. 登录成功后：
-   - Redis 中写入 Session
-   - 响应返回 JWT access token
-   - 浏览器获得 Session Cookie
-2. 访问受保护接口时：
-   - Header 传 `Authorization: Bearer <token>`
-   - 同时带上 Session Cookie
-   - 服务端校验 JWT 与 Session 是否属于同一用户、同一会话
-3. 登出后：
-   - Redis Session 被删除
-   - 旧 JWT 因失去会话绑定而失效
+- **Web 框架**: [Axum](https://github.com/tokio-rs/axum) 0.8
+- **数据库**: PostgreSQL + [SQLx](https://github.com/launchbadge/sqlx)
+- **会话存储**: Redis (tower-sessions-redis-store)
+- **异步运行时**: [Tokio](https://tokio.rs/)
+- **日志**: tracing + tracing-subscriber
 
 ## 快速开始
 
-1. 复制环境变量文件
-   - `.env.example` → `.env`
-2. 准备 PostgreSQL 与 Redis
-3. 启动服务
+### 环境要求
 
-```bash
-cargo run
+- Rust 1.85+ (edition 2024)
+- PostgreSQL 15+
+- Redis 7+
+
+### 配置环境变量
+
+创建 `.env` 文件：
+
+```env
+# 应用配置
+APP_NAME=novel
+APP_ENV=development
+LOG_LEVEL=info
+SERVER_HOST=127.0.0.1
+SERVER_PORT=3000
+
+# 数据库
+DATABASE_URL=postgresql://user:password@localhost:5432/novel
+DATABASE_MAX_CONNECTIONS=10
+
+# Redis
+REDIS_URL=redis://127.0.0.1:6379
+REDIS_POOL_SIZE=10
+
+# JWT 认证
+JWT_SECRET=your-secret-key
+JWT_ISSUER=novel-api
+JWT_AUDIENCE=novel-client
+ACCESS_TTL_SECS=3600
+SESSION_TTL_SECS=86400
+SESSION_COOKIE_NAME=novel_session
+
+# CORS
+CORS_ALLOW_ORIGINS=http://localhost:3000,http://localhost:5173
+CORS_ALLOW_HEADERS=Content-Type,Authorization
+
+# AI 配置
+AI_API_KEY=your-api-key
+AI_API_BASE_URL=https://api.openai.com/v1
+AI_MODEL=gpt-4
 ```
 
-## 容器化
+### 运行服务
 
-- 生产/部署镜像定义在 [Dockerfile](Dockerfile)
-- 本地一键启动开发依赖与应用的编排文件在 [docker-compose.yaml](docker-compose.yaml)
-- 模板元数据定义在 [cargo-generate.toml](cargo-generate.toml)
-- Docker 构建上下文忽略规则在 [.dockerignore](.dockerignore)
+```bash
+# 安装依赖并运行
+cargo run
 
-`docker-compose.yaml` 默认会启动：
+# 或使用 Docker Compose
+docker-compose up -d
+```
 
-- `app`
-- `postgres`
-- `redis`
+服务启动后访问 http://127.0.0.1:3000/health 检查状态。
 
-其中应用容器会自动使用容器内网络地址：
+## API 文档
 
-- PostgreSQL: `postgres:5432`
-- Redis: `redis:6379`
+### 认证接口
 
-如果你要直接用容器编排启动，优先使用 `docker compose`。
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/v1/auth/register` | 用户注册 |
+| POST | `/api/v1/auth/login` | 用户登录 |
+| POST | `/api/v1/auth/refresh` | 刷新令牌 |
+| POST | `/api/v1/auth/logout` | 退出登录 |
+
+### 小说接口
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/v1/novels` | 获取小说列表（分页） |
+| POST | `/api/v1/novels` | 创建小说 |
+| GET | `/api/v1/novels/{id}` | 获取小说详情 |
+| PUT | `/api/v1/novels/{id}` | 更新小说 |
+| DELETE | `/api/v1/novels/{id}` | 删除小说 |
+| GET | `/api/v1/novels/{id}/writing-config` | 获取写作配置 |
+| PUT | `/api/v1/novels/{id}/writing-config` | 更新写作配置 |
+
+### 子资源接口
+
+所有子资源都遵循相同的 RESTful 风格：
+
+```
+GET    /api/v1/novels/{novel_id}/{resource}          # 列表（分页）
+POST   /api/v1/novels/{novel_id}/{resource}          # 创建
+GET    /api/v1/novels/{novel_id}/{resource}/{id}     # 详情
+PUT    /api/v1/novels/{novel_id}/{resource}/{id}     # 更新
+DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
+```
+
+支持的子资源：
+- `outlines` - 大纲
+- `chapters` - 章节
+- `characters` - 角色
+- `forces` - 势力
+- `world-settings` - 世界观设定
+- `locations` - 地点
+- `items` - 道具
+- `plot-points` - 剧情点
+- `foreshadowings` - 伏笔
+- `generation-logs` - 生成日志
+
+### 分页参数
+
+列表接口支持分页查询：
+
+```
+GET /api/v1/novels?page=1&per_page=20
+```
+
+响应格式：
+
+```json
+{
+  "code": 200,
+  "message": "获取成功",
+  "data": {
+    "data": [...],
+    "pagination": {
+      "page": 1,
+      "per_page": 20,
+      "total": 100,
+      "total_pages": 5
+    }
+  }
+}
+```
+
+## 项目结构
+
+```
+src/
+├── main.rs              # 入口点
+├── app.rs               # 应用构建
+├── state.rs             # 应用状态
+├── config/              # 配置管理
+├── common/              # 公共模块
+│   ├── error.rs         # 错误处理
+│   ├── extractor.rs     # 自定义提取器
+│   ├── pagination.rs    # 分页工具
+│   └── response.rs      # 响应格式
+├── features/            # 业务模块
+│   ├── auth/            # 认证
+│   ├── novels/          # 小说
+│   ├── chapters/        # 章节
+│   ├── characters/      # 角色
+│   ├── forces/          # 势力
+│   ├── outlines/        # 大纲
+│   ├── locations/       # 地点
+│   ├── items/           # 道具
+│   ├── plot_points/     # 剧情点
+│   ├── foreshadowings/  # 伏笔
+│   ├── world_settings/  # 世界观
+│   ├── generation_logs/ # 生成日志
+│   └── users/           # 用户
+├── middleware/          # 中间件
+│   └── cors.rs          # CORS 配置
+└── pkg/                 # 工具包
+    ├── ai.rs            # AI 调用
+    ├── crypto.rs        # 密码加密
+    └── jwt.rs           # JWT 处理
+```
+
+## 数据库迁移
+
+```bash
+# 运行迁移
+sqlx migrate run
+
+# 创建新迁移
+sqlx migrate add <migration_name>
+```
+
+## 测试
+
+使用 VS Code REST Client 测试 API，详见 `api.http` 文件。
+
+## License
+
+MIT
