@@ -439,3 +439,22 @@ Ref novel_configs: writing_configs.novel_id > novels.id
 Ref novel_logs: generation_logs.novel_id > novels.id
 Ref log_chapter: generation_logs.chapter_id > chapters.id
 Ref log_outline: generation_logs.outline_id > outlines.id
+
+Ref novel_blueprints: blueprints.novel_id > novels.id
+Ref blueprint_messages: concept_messages.blueprint_id > blueprints.id
+
+Table ai_tools {
+  id integer [primary key]
+  name text [not null, unique, note: '工具名称（函数名）']
+  description text [not null, note: '工具描述']
+  parameters jsonb [not null, note: 'JSON Schema 参数定义']
+  is_builtin boolean [default: false, note: '是否内置工具']
+  is_enabled boolean [default: true, note: '是否启用']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    name [unique]
+    is_enabled
+  }
+}

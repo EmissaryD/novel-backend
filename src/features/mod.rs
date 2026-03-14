@@ -11,6 +11,7 @@ pub mod novels;
 pub mod outlines;
 pub mod plot_points;
 pub mod system;
+pub mod tools;
 pub mod users;
 pub mod world_settings;
 
@@ -49,5 +50,6 @@ pub fn app_router(state: Arc<AppState>) -> Router {
             generation_logs::routes(),
         )
         .nest("/api/v1/novels/{novel_id}/blueprints", blueprints::routes())
+        .nest("/api/v1/tools", tools::routes())
         .with_state(state)
 }

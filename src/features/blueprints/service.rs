@@ -3,7 +3,8 @@ use uuid::Uuid;
 
 use crate::{
     common::error::{AppError, AppResult},
-    pkg::ai::{AiService, ChatMessage, StreamEvent},
+    features::tools::ToolService,
+    pkg::ai::{AiService, ChatMessage, StreamEvent, ToolCall},
 };
 
 use super::{
@@ -15,15 +16,21 @@ use super::{
     repository::{BlueprintRepository, BlueprintUpdates},
 };
 
+/// 辅助函数：将 JSON Value 转换为字符串
+fn json_to_string(value: serde_json::Value) -> AppResult<String> {
+    serde_json::to_string(&value).map_err(|e| AppError::internal(format!("JSON序列化失败: {}", e)))
+}
+
 #[derive(Clone)]
 pub struct BlueprintService {
     repo: BlueprintRepository,
     ai: AiService,
+    tools: ToolService,
 }
 
 impl BlueprintService {
-    pub fn new(repo: BlueprintRepository, ai: AiService) -> Self {
-        Self { repo, ai }
+    pub fn new(repo: BlueprintRepository, ai: AiService, tools: ToolService) -> Self {
+        Self { repo, ai, tools }
     }
 
     pub async fn create(
@@ -255,14 +262,14 @@ impl BlueprintService {
         let history = self.repo.list_messages(blueprint_id).await?;
         let checklist = self.build_checklist_from_blueprint(&blueprint);
 
-        // 构建提示词并发送请求
+        // 构建提示词并发送请求（支持工具调用）
         let response = self
-            .process_concept_dialogue(history, checklist, req.content)
+            .process_concept_dialogue(history, checklist, req.content, blueprint_id)
             .await?;
 
-        // 解析回答并更新清单和蓝图字段
-        let (updated_checklist, blueprint_updates) =
-            self.parse_user_response(&response, &blueprint).await?;
+        // 获取更新后的蓝图状态
+        let updated_blueprint = self.find_by_id(blueprint_id).await?;
+        let updated_checklist = self.build_checklist_from_blueprint(&updated_blueprint);
 
         // 保存 AI 回复
         let ai_message = self
@@ -274,11 +281,6 @@ impl BlueprintService {
                 Some(serde_json::to_value(&updated_checklist).unwrap_or_default()),
             )
             .await?;
-
-        // 更新蓝图（如果有新信息）
-        if let Some(updates) = blueprint_updates {
-            self.repo.update(blueprint_id, updates).await?;
-        }
 
         Ok((user_message.into(), ai_message.into()))
     }
@@ -416,6 +418,7 @@ impl BlueprintService {
         history: Vec<ConceptMessage>,
         checklist: ConceptChecklist,
         user_input: String,
+        blueprint_id: i32,
     ) -> AppResult<String> {
         let system_prompt = include_str!("prompts/concept_dialogue.txt");
 
@@ -481,12 +484,386 @@ impl BlueprintService {
             user_input, checklist_info
         )));
 
-        let result = self.ai.chat(messages, None, Some(0.7), Some(1000)).await?;
+        // 获取工具定义
+        let tools = self.tools.get_definitions().await.ok();
 
-        match result {
-            crate::pkg::ai::ChatResult::Content(content) => Ok(content),
-            _ => Ok("请继续描述你的想法...".to_string()),
+        // 工具调用循环
+        loop {
+            let result = self
+                .ai
+                .chat(messages.clone(), tools.clone(), Some(0.7), Some(1000))
+                .await?;
+
+            match result {
+                crate::pkg::ai::ChatResult::Content(content) => return Ok(content),
+                crate::pkg::ai::ChatResult::ToolCalls(tool_calls) => {
+                    // 执行工具调用
+                    let tool_results = self.execute_tool_calls(&tool_calls, blueprint_id).await?;
+
+                    // 添加 assistant 消息（带 tool_calls）
+                    messages.push(ChatMessage::assistant_tool_calls(tool_calls));
+
+                    // 添加 tool 响应消息
+                    for (tool_call_id, result) in tool_results {
+                        messages.push(ChatMessage::tool(&tool_call_id, result));
+                    }
+                    // 继续循环，让 AI 基于工具结果继续生成
+                }
+            }
         }
+    }
+
+    /// 执行工具调用
+    async fn execute_tool_calls(
+        &self,
+        tool_calls: &[ToolCall],
+        blueprint_id: i32,
+    ) -> AppResult<Vec<(String, String)>> {
+        let mut results = Vec::new();
+
+        for tc in tool_calls {
+            let result = self.execute_single_tool(tc, blueprint_id).await;
+            let response = match result {
+                Ok(json) => json,
+                Err(e) => serde_json::to_string(&serde_json::json!({
+                    "success": false,
+                    "error": e.to_string()
+                }))
+                .unwrap_or_else(|_| r#"{"success": false, "error": "未知错误"}"#.to_string()),
+            };
+            results.push((tc.id.clone(), response));
+        }
+
+        Ok(results)
+    }
+
+    /// 执行单个工具
+    async fn execute_single_tool(
+        &self,
+        tool_call: &ToolCall,
+        blueprint_id: i32,
+    ) -> AppResult<String> {
+        match tool_call.function.name.as_str() {
+            "update_blueprint_field" => {
+                self.execute_update_blueprint_field(&tool_call.function.arguments, blueprint_id)
+                    .await
+            }
+            "update_multiple_fields" => {
+                self.execute_update_multiple_fields(&tool_call.function.arguments, blueprint_id)
+                    .await
+            }
+            "get_blueprint_status" => self.execute_get_blueprint_status(blueprint_id).await,
+            "suggest_next_question" => {
+                self.execute_suggest_next_question(&tool_call.function.arguments, blueprint_id)
+                    .await
+            }
+            "set_working_titles" => {
+                self.execute_set_working_titles(&tool_call.function.arguments, blueprint_id)
+                    .await
+            }
+            "set_expected_chapters" => {
+                self.execute_set_expected_chapters(&tool_call.function.arguments, blueprint_id)
+                    .await
+            }
+            _ => json_to_string(serde_json::json!({
+                "success": false,
+                "error": format!("未知工具: {}", tool_call.function.name)
+            })),
+        }
+    }
+
+    /// 执行 update_blueprint_field 工具
+    async fn execute_update_blueprint_field(
+        &self,
+        arguments: &str,
+        blueprint_id: i32,
+    ) -> AppResult<String> {
+        #[derive(serde::Deserialize)]
+        struct Args {
+            field: String,
+            value: String,
+        }
+
+        let args: Args = serde_json::from_str(arguments)
+            .map_err(|e| AppError::bad_request(&format!("参数解析失败: {}", e)))?;
+
+        let updates = match args.field.as_str() {
+            "initial_spark" => BlueprintUpdates {
+                initial_spark: Some(args.value),
+                ..Default::default()
+            },
+            "genre" => BlueprintUpdates {
+                genre: Some(args.value),
+                ..Default::default()
+            },
+            "tone" => BlueprintUpdates {
+                tone: Some(args.value),
+                ..Default::default()
+            },
+            "prose_style" => BlueprintUpdates {
+                prose_style: Some(args.value),
+                ..Default::default()
+            },
+            "protagonist_name" => BlueprintUpdates {
+                protagonist_name: Some(args.value),
+                ..Default::default()
+            },
+            "protagonist_drive" => BlueprintUpdates {
+                protagonist_drive: Some(args.value),
+                ..Default::default()
+            },
+            "protagonist_flaw" => BlueprintUpdates {
+                protagonist_flaw: Some(args.value),
+                ..Default::default()
+            },
+            "central_conflict" => BlueprintUpdates {
+                central_conflict: Some(args.value),
+                ..Default::default()
+            },
+            "antagonist" => BlueprintUpdates {
+                antagonist: Some(args.value),
+                ..Default::default()
+            },
+            "inciting_incident" => BlueprintUpdates {
+                inciting_incident: Some(args.value),
+                ..Default::default()
+            },
+            "core_theme" => BlueprintUpdates {
+                core_theme: Some(args.value),
+                ..Default::default()
+            },
+            _ => {
+                return json_to_string(serde_json::json!({
+                    "success": false,
+                    "error": format!("未知字段: {}", args.field)
+                }));
+            }
+        };
+
+        self.repo.update(blueprint_id, updates).await?;
+
+        json_to_string(serde_json::json!({
+            "success": true,
+            "message": format!("字段 {} 已更新", args.field)
+        }))
+    }
+
+    /// 执行 update_multiple_fields 工具
+    async fn execute_update_multiple_fields(
+        &self,
+        arguments: &str,
+        blueprint_id: i32,
+    ) -> AppResult<String> {
+        #[derive(serde::Deserialize)]
+        struct Args {
+            fields: serde_json::Value,
+        }
+
+        let args: Args = serde_json::from_str(arguments)
+            .map_err(|e| AppError::bad_request(&format!("参数解析失败: {}", e)))?;
+
+        let fields = args
+            .fields
+            .as_object()
+            .ok_or_else(|| AppError::bad_request("fields 必须是一个对象"))?;
+
+        let mut updates = BlueprintUpdates::default();
+        let mut updated_count = 0;
+
+        for (key, value) in fields {
+            let str_value = value.as_str().map(|s| s.to_string());
+            let int_value = value.as_i64().map(|i| i as i32);
+            let arr_value = value.as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect::<Vec<String>>()
+            });
+
+            match key.as_str() {
+                "initial_spark" => {
+                    updates.initial_spark = str_value;
+                    updated_count += 1;
+                }
+                "genre" => {
+                    updates.genre = str_value;
+                    updated_count += 1;
+                }
+                "tone" => {
+                    updates.tone = str_value;
+                    updated_count += 1;
+                }
+                "prose_style" => {
+                    updates.prose_style = str_value;
+                    updated_count += 1;
+                }
+                "protagonist_name" => {
+                    updates.protagonist_name = str_value;
+                    updated_count += 1;
+                }
+                "protagonist_drive" => {
+                    updates.protagonist_drive = str_value;
+                    updated_count += 1;
+                }
+                "protagonist_flaw" => {
+                    updates.protagonist_flaw = str_value;
+                    updated_count += 1;
+                }
+                "central_conflict" => {
+                    updates.central_conflict = str_value;
+                    updated_count += 1;
+                }
+                "antagonist" => {
+                    updates.antagonist = str_value;
+                    updated_count += 1;
+                }
+                "inciting_incident" => {
+                    updates.inciting_incident = str_value;
+                    updated_count += 1;
+                }
+                "core_theme" => {
+                    updates.core_theme = str_value;
+                    updated_count += 1;
+                }
+                "working_titles" => {
+                    updates.working_titles = arr_value;
+                    updated_count += 1;
+                }
+                "expected_chapters" => {
+                    updates.expected_chapters = int_value;
+                    updated_count += 1;
+                }
+                _ => {}
+            }
+        }
+
+        if updated_count > 0 {
+            self.repo.update(blueprint_id, updates).await?;
+        }
+
+        json_to_string(serde_json::json!({
+            "success": true,
+            "message": format!("已更新 {} 个字段", updated_count)
+        }))
+    }
+
+    /// 执行 get_blueprint_status 工具
+    async fn execute_get_blueprint_status(&self, blueprint_id: i32) -> AppResult<String> {
+        let blueprint = self.find_by_id(blueprint_id).await?;
+        let checklist = self.build_checklist_from_blueprint(&blueprint);
+
+        json_to_string(serde_json::json!({
+            "success": true,
+            "status": blueprint.status,
+            "checklist": {
+                "initial_spark": checklist.initial_spark,
+                "genre": checklist.genre,
+                "tone": checklist.tone,
+                "prose_style": checklist.prose_style,
+                "protagonist": checklist.protagonist,
+                "central_conflict": checklist.central_conflict,
+                "antagonist": checklist.antagonist,
+                "inciting_incident": checklist.inciting_incident,
+                "core_theme": checklist.core_theme,
+                "working_titles": checklist.working_titles,
+                "expected_chapters": checklist.expected_chapters,
+                "is_complete": checklist.is_complete()
+            }
+        }))
+    }
+
+    /// 执行 suggest_next_question 工具
+    async fn execute_suggest_next_question(
+        &self,
+        _arguments: &str,
+        blueprint_id: i32,
+    ) -> AppResult<String> {
+        let blueprint = self.find_by_id(blueprint_id).await?;
+        let checklist = self.build_checklist_from_blueprint(&blueprint);
+
+        let suggestion = if !checklist.initial_spark {
+            "核心火花"
+        } else if !checklist.genre {
+            "类型"
+        } else if !checklist.tone {
+            "基调"
+        } else if !checklist.prose_style {
+            "文风笔触"
+        } else if !checklist.protagonist {
+            "主角设定"
+        } else if !checklist.central_conflict {
+            "核心冲突"
+        } else if !checklist.antagonist {
+            "对立面"
+        } else if !checklist.inciting_incident {
+            "催化事件"
+        } else if !checklist.core_theme {
+            "核心主题"
+        } else if !checklist.working_titles {
+            "备选标题"
+        } else if !checklist.expected_chapters {
+            "预期篇幅"
+        } else {
+            "所有要素已完成"
+        };
+
+        json_to_string(serde_json::json!({
+            "success": true,
+            "suggestion": suggestion
+        }))
+    }
+
+    /// 执行 set_working_titles 工具
+    async fn execute_set_working_titles(
+        &self,
+        arguments: &str,
+        blueprint_id: i32,
+    ) -> AppResult<String> {
+        #[derive(serde::Deserialize)]
+        struct Args {
+            titles: Vec<String>,
+        }
+
+        let args: Args = serde_json::from_str(arguments)
+            .map_err(|e| AppError::bad_request(&format!("参数解析失败: {}", e)))?;
+
+        let updates = BlueprintUpdates {
+            working_titles: Some(args.titles),
+            ..Default::default()
+        };
+
+        self.repo.update(blueprint_id, updates).await?;
+
+        json_to_string(serde_json::json!({
+            "success": true,
+            "message": "备选标题已设置"
+        }))
+    }
+
+    /// 执行 set_expected_chapters 工具
+    async fn execute_set_expected_chapters(
+        &self,
+        arguments: &str,
+        blueprint_id: i32,
+    ) -> AppResult<String> {
+        #[derive(serde::Deserialize)]
+        struct Args {
+            chapters: i32,
+        }
+
+        let args: Args = serde_json::from_str(arguments)
+            .map_err(|e| AppError::bad_request(&format!("参数解析失败: {}", e)))?;
+
+        let updates = BlueprintUpdates {
+            expected_chapters: Some(args.chapters),
+            ..Default::default()
+        };
+
+        self.repo.update(blueprint_id, updates).await?;
+
+        json_to_string(serde_json::json!({
+            "success": true,
+            "message": format!("预期篇幅已设置为 {} 章", args.chapters)
+        }))
     }
 
     /// 流式处理概念对话

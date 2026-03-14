@@ -165,6 +165,29 @@ pub struct BlueprintUpdates {
     pub status: Option<String>,
 }
 
+impl Default for BlueprintUpdates {
+    fn default() -> Self {
+        Self {
+            title: None,
+            initial_spark: None,
+            genre: None,
+            tone: None,
+            prose_style: None,
+            protagonist_name: None,
+            protagonist_drive: None,
+            protagonist_flaw: None,
+            central_conflict: None,
+            antagonist: None,
+            inciting_incident: None,
+            core_theme: None,
+            working_titles: None,
+            expected_chapters: None,
+            final_blueprint: None,
+            status: None,
+        }
+    }
+}
+
 impl BlueprintRepository {
     /// 查找关联的小说
     pub async fn find_novel_by_id(

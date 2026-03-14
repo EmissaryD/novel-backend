@@ -338,3 +338,24 @@ CREATE TABLE IF NOT EXISTS concept_messages (
 
 CREATE INDEX idx_concept_messages_blueprint_id ON concept_messages (blueprint_id);
 CREATE INDEX idx_concept_messages_created_at ON concept_messages (blueprint_id, created_at);
+
+-- ========== 202603140003_blueprint_tools.sql ==========
+
+CREATE TABLE IF NOT EXISTS ai_tools (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL,
+    parameters JSONB NOT NULL,
+    is_builtin BOOLEAN NOT NULL DEFAULT FALSE,
+    is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_ai_tools_name ON ai_tools (name);
+CREATE INDEX idx_ai_tools_enabled ON ai_tools (is_enabled);
+
+CREATE TRIGGER trg_ai_tools_updated_at
+    BEFORE UPDATE ON ai_tools
+    FOR EACH ROW
+    EXECUTE FUNCTION set_updated_at();

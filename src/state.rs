@@ -18,6 +18,7 @@ use crate::{
         outlines::OutlineService,
         plot_points::PlotPointService,
         system::{SystemService, SystemSettingRepository},
+        tools::ToolService,
         users::{SharedUserRepository, UserRepository, UserService},
         world_settings::WorldSettingService,
     },
@@ -42,6 +43,7 @@ pub struct AppState {
     pub generation_logs: GenerationLogService,
     pub system: SystemService,
     pub blueprints: BlueprintService,
+    pub tools: ToolService,
 }
 
 impl AppState {
@@ -90,9 +92,12 @@ impl AppState {
         let foreshadowings = ForeshadowingService::new(foreshadowing_repo, novel_repo.clone());
         let generation_logs = GenerationLogService::new(generation_log_repo, novel_repo);
 
+        let tool_repo = crate::features::tools::ToolRepository::new(db.clone());
+        let tools = ToolService::new(tool_repo);
+
         let blueprint_repo = crate::features::blueprints::BlueprintRepository::new(db.clone());
         let ai_service = AiService::new(&config.ai);
-        let blueprints = BlueprintService::new(blueprint_repo, ai_service);
+        let blueprints = BlueprintService::new(blueprint_repo, ai_service, tools.clone());
 
         Self {
             config: Arc::new(config),
@@ -111,6 +116,7 @@ impl AppState {
             generation_logs,
             system,
             blueprints,
+            tools,
         }
     }
 }
