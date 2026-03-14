@@ -70,9 +70,9 @@ CORS_ALLOW_ORIGINS=http://localhost:3000,http://localhost:5173
 CORS_ALLOW_HEADERS=Content-Type,Authorization
 
 # AI 配置
-AI_API_KEY=your-api-key
-AI_API_BASE_URL=https://api.openai.com/v1
-AI_MODEL=gpt-4
+OPENAI_API_KEY=your-api-key
+OPENAI_API_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-4
 ```
 
 ### 运行服务
