@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod blueprints;
 pub mod chapters;
 pub mod characters;
 pub mod forces;
@@ -47,5 +48,6 @@ pub fn app_router(state: Arc<AppState>) -> Router {
             "/api/v1/novels/{novel_id}/generation-logs",
             generation_logs::routes(),
         )
+        .nest("/api/v1/novels/{novel_id}/blueprints", blueprints::routes())
         .with_state(state)
 }

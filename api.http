@@ -724,3 +724,115 @@ Authorization: Bearer {{accessToken}}
 DELETE {{baseUrl}}/api/v1/novels/{{novelId}}
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# 蓝图管理
+# ============================================================
+
+### 创建蓝图（开始概念对话）
+# @name createBlueprint
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "initial_message": "我想写一个能'品尝'谎言的侦探故事"
+}
+
+###
+
+@blueprintId = {{createBlueprint.response.body.$.data.0.id}}
+
+### 获取蓝图列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 获取蓝图详情
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 更新蓝图
+PUT {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "title": "谎言品鉴师",
+  "initial_spark": "一个能'品尝'谎言的侦探",
+  "genre": "都市奇幻",
+  "tone": "神秘、危险"
+}
+
+### 获取概念对话消息列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}/messages
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 发送概念对话消息
+# @name sendMessage
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}/messages
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "content": "我希望故事发生在现代都市，主角是一名私家侦探。"
+}
+
+### 流式发送概念对话消息（SSE）
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}/messages/stream
+Content-Type: {{json}}
+Accept: text/event-stream
+Authorization: Bearer {{accessToken}}
+
+{
+  "content": "主角的能力是能够品尝出谎言的味道，每种谎言有不同的味道。"
+}
+
+### 检查蓝图完成状态
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}/completion-status
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 生成最终蓝图
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}/generate
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "extra_instructions": "请确保蓝图包含详细的角色设定"
+}
+
+### 流式生成最终蓝图（SSE）
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}/generate/stream
+Content-Type: {{json}}
+Accept: text/event-stream
+Authorization: Bearer {{accessToken}}
+
+### 将蓝图应用到小说（流式SSE，AI提取信息）
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}/apply-to-novel
+Content-Type: {{json}}
+Accept: text/event-stream
+Authorization: Bearer {{accessToken}}
+
+{}
+
+### 将蓝图应用到小说（使用自定义名称）
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}/apply-to-novel
+Content-Type: {{json}}
+Accept: text/event-stream
+Authorization: Bearer {{accessToken}}
+
+{
+  "custom_name": "谎言品鉴师"
+}
+
+### 删除蓝图
+DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}

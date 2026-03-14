@@ -311,6 +311,47 @@ Table writing_configs {
   updated_at datetime
 }
 
+Table blueprints {
+  id integer [primary key]
+  novel_id integer [not null]
+  status text [default: 'draft', note: 'draft / in_progress / completed']
+  title text [note: '故事标题']
+  initial_spark text [note: '核心火花']
+  genre text [note: '类型']
+  tone text [note: '基调']
+  prose_style text [note: '文风笔触']
+  protagonist_name text [note: '主角名称']
+  protagonist_drive text [note: '核心驱动力']
+  protagonist_flaw text [note: '致命缺陷']
+  central_conflict text [note: '核心冲突']
+  antagonist text [note: '对立面']
+  inciting_incident text [note: '催化事件']
+  core_theme text [note: '核心主题']
+  working_titles text[] [note: '备选标题数组']
+  expected_chapters integer [note: '预期篇幅']
+  final_blueprint text [note: '最终生成的蓝图']
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    novel_id
+  }
+}
+
+Table concept_messages {
+  id integer [primary key]
+  blueprint_id integer [not null]
+  role text [not null, note: 'user / assistant']
+  content text [not null]
+  checklist_snapshot jsonb [note: 'AI内部清单状态快照(仅assistant消息)']
+  created_at datetime
+
+  indexes {
+    blueprint_id
+    (blueprint_id, created_at)
+  }
+}
+
 Table generation_logs {
   id integer [primary key]
   novel_id integer [not null]

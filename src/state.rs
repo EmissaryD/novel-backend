@@ -6,6 +6,7 @@ use crate::{
     config::AppConfig,
     features::{
         auth::AuthService,
+        blueprints::BlueprintService,
         chapters::ChapterService,
         characters::CharacterService,
         forces::ForceService,
@@ -20,7 +21,7 @@ use crate::{
         users::{SharedUserRepository, UserRepository, UserService},
         world_settings::WorldSettingService,
     },
-    pkg::jwt::JwtService,
+    pkg::{ai::AiService, jwt::JwtService},
 };
 
 #[derive(Clone)]
@@ -40,6 +41,7 @@ pub struct AppState {
     pub foreshadowings: ForeshadowingService,
     pub generation_logs: GenerationLogService,
     pub system: SystemService,
+    pub blueprints: BlueprintService,
 }
 
 impl AppState {
@@ -88,6 +90,10 @@ impl AppState {
         let foreshadowings = ForeshadowingService::new(foreshadowing_repo, novel_repo.clone());
         let generation_logs = GenerationLogService::new(generation_log_repo, novel_repo);
 
+        let blueprint_repo = crate::features::blueprints::BlueprintRepository::new(db.clone());
+        let ai_service = AiService::new(&config.ai);
+        let blueprints = BlueprintService::new(blueprint_repo, ai_service);
+
         Self {
             config: Arc::new(config),
             auth,
@@ -104,6 +110,7 @@ impl AppState {
             foreshadowings,
             generation_logs,
             system,
+            blueprints,
         }
     }
 }

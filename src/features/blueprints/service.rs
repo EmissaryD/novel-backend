@@ -1,0 +1,1124 @@
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::{
+    common::error::{AppError, AppResult},
+    pkg::ai::{AiService, ChatMessage, StreamEvent},
+};
+
+use super::{
+    dto::{
+        CreateBlueprintRequest, GenerateBlueprintRequest, SendMessageRequest,
+        UpdateBlueprintRequest,
+    },
+    model::{Blueprint, BlueprintDto, ConceptChecklist, ConceptMessage, ConceptMessageDto},
+    repository::{BlueprintRepository, BlueprintUpdates},
+};
+
+#[derive(Clone)]
+pub struct BlueprintService {
+    repo: BlueprintRepository,
+    ai: AiService,
+}
+
+impl BlueprintService {
+    pub fn new(repo: BlueprintRepository, ai: AiService) -> Self {
+        Self { repo, ai }
+    }
+
+    pub async fn create(
+        &self,
+        novel_id: i32,
+        _user_id: Uuid,
+        req: CreateBlueprintRequest,
+    ) -> AppResult<(BlueprintDto, ConceptMessageDto)> {
+        // 创建蓝图
+        let blueprint = self.repo.create(novel_id).await?;
+
+        // 生成开场白
+        let opener = self.generate_opener().await?;
+
+        // 保存 AI 消息
+        let checklist = ConceptChecklist::default();
+        let message = self
+            .repo
+            .create_message(
+                blueprint.id,
+                "assistant",
+                &opener,
+                Some(serde_json::to_value(&checklist).unwrap_or_default()),
+            )
+            .await?;
+
+        // 如果用户提供了初始消息，处理它
+        if let Some(initial_msg) = req.initial_message {
+            let (_, response_msg) = self
+                .send_message(
+                    blueprint.id,
+                    SendMessageRequest {
+                        content: initial_msg,
+                    },
+                )
+                .await?;
+            return Ok((blueprint.into(), response_msg));
+        }
+
+        Ok((blueprint.into(), message.into()))
+    }
+
+    pub async fn get(&self, blueprint_id: i32) -> AppResult<BlueprintDto> {
+        let blueprint = self.find_by_id(blueprint_id).await?;
+        Ok(blueprint.into())
+    }
+
+    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<BlueprintDto>> {
+        let blueprints = self.repo.list_by_novel(novel_id).await?;
+        Ok(blueprints.into_iter().map(Into::into).collect())
+    }
+
+    /// 构建清单状态（公开方法）
+    pub fn build_checklist_from_blueprint(&self, blueprint: &Blueprint) -> ConceptChecklist {
+        ConceptChecklist {
+            initial_spark: blueprint.initial_spark.is_some(),
+            genre: blueprint.genre.is_some(),
+            tone: blueprint.tone.is_some(),
+            prose_style: blueprint.prose_style.is_some(),
+            protagonist: blueprint.protagonist_name.is_some()
+                && blueprint.protagonist_drive.is_some()
+                && blueprint.protagonist_flaw.is_some(),
+            central_conflict: blueprint.central_conflict.is_some(),
+            antagonist: blueprint.antagonist.is_some(),
+            inciting_incident: blueprint.inciting_incident.is_some(),
+            core_theme: blueprint.core_theme.is_some(),
+            working_titles: blueprint.working_titles.is_some(),
+            expected_chapters: blueprint.expected_chapters.is_some(),
+        }
+    }
+
+    /// 检查蓝图完成状态
+    pub async fn check_completion_status(
+        &self,
+        blueprint_id: i32,
+    ) -> AppResult<super::dto::BlueprintCompletionStatus> {
+        let blueprint = self.find_by_id(blueprint_id).await?;
+        let checklist = self.build_checklist_from_blueprint(&blueprint);
+
+        let all_items = [
+            ("核心火花", checklist.initial_spark),
+            ("类型", checklist.genre),
+            ("基调", checklist.tone),
+            ("文风笔触", checklist.prose_style),
+            ("主角设定", checklist.protagonist),
+            ("核心冲突", checklist.central_conflict),
+            ("对立面", checklist.antagonist),
+            ("催化事件", checklist.inciting_incident),
+            ("核心主题", checklist.core_theme),
+            ("备选标题", checklist.working_titles),
+            ("预期篇幅", checklist.expected_chapters),
+        ];
+
+        let completed_items: Vec<String> = all_items
+            .iter()
+            .filter(|(_, done)| *done)
+            .map(|(name, _)| name.to_string())
+            .collect();
+
+        let missing_items: Vec<String> = all_items
+            .iter()
+            .filter(|(_, done)| !*done)
+            .map(|(name, _)| name.to_string())
+            .collect();
+
+        let total = all_items.len();
+        let completed = completed_items.len();
+        let percentage = ((completed as f32 / total as f32) * 100.0) as u8;
+
+        Ok(super::dto::BlueprintCompletionStatus {
+            is_complete: checklist.is_complete(),
+            completion_percentage: percentage,
+            completed_items,
+            missing_items,
+            checklist,
+        })
+    }
+
+    /// 保存用户消息
+    pub async fn save_user_message(
+        &self,
+        blueprint_id: i32,
+        content: &str,
+    ) -> AppResult<ConceptMessageDto> {
+        let message = self
+            .repo
+            .create_message(blueprint_id, "user", content, None)
+            .await?;
+        Ok(message.into())
+    }
+
+    /// 保存 AI 消息
+    pub async fn save_ai_message(
+        &self,
+        blueprint_id: i32,
+        content: &str,
+        checklist: &ConceptChecklist,
+    ) -> AppResult<ConceptMessageDto> {
+        let message = self
+            .repo
+            .create_message(
+                blueprint_id,
+                "assistant",
+                content,
+                Some(serde_json::to_value(checklist).unwrap_or_default()),
+            )
+            .await?;
+        Ok(message.into())
+    }
+
+    /// 解析响应并提取信息
+    pub async fn parse_response(
+        &self,
+        response: &str,
+        blueprint: &Blueprint,
+    ) -> AppResult<(ConceptChecklist, Option<BlueprintUpdates>)> {
+        self.parse_user_response(response, blueprint).await
+    }
+
+    /// 更新蓝图
+    pub async fn update_blueprint(
+        &self,
+        blueprint_id: i32,
+        updates: BlueprintUpdates,
+    ) -> AppResult<BlueprintDto> {
+        let blueprint = self.repo.update(blueprint_id, updates).await?;
+        Ok(blueprint.into())
+    }
+
+    pub async fn update(
+        &self,
+        blueprint_id: i32,
+        req: UpdateBlueprintRequest,
+    ) -> AppResult<BlueprintDto> {
+        self.find_by_id(blueprint_id).await?;
+        let blueprint = self
+            .repo
+            .update(
+                blueprint_id,
+                BlueprintUpdates {
+                    title: req.title,
+                    initial_spark: req.initial_spark,
+                    genre: req.genre,
+                    tone: req.tone,
+                    prose_style: req.prose_style,
+                    protagonist_name: req.protagonist_name,
+                    protagonist_drive: req.protagonist_drive,
+                    protagonist_flaw: req.protagonist_flaw,
+                    central_conflict: req.central_conflict,
+                    antagonist: req.antagonist,
+                    inciting_incident: req.inciting_incident,
+                    core_theme: req.core_theme,
+                    working_titles: req.working_titles,
+                    expected_chapters: req.expected_chapters,
+                    final_blueprint: req.final_blueprint,
+                    status: req.status,
+                },
+            )
+            .await?;
+        Ok(blueprint.into())
+    }
+
+    pub async fn delete(&self, blueprint_id: i32) -> AppResult<()> {
+        self.find_by_id(blueprint_id).await?;
+        self.repo.delete(blueprint_id).await
+    }
+
+    // ── Concept Dialogue ──
+
+    pub async fn list_messages(&self, blueprint_id: i32) -> AppResult<Vec<ConceptMessageDto>> {
+        let messages = self.repo.list_messages(blueprint_id).await?;
+        Ok(messages.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn send_message(
+        &self,
+        blueprint_id: i32,
+        req: SendMessageRequest,
+    ) -> AppResult<(ConceptMessageDto, ConceptMessageDto)> {
+        let blueprint = self.find_by_id(blueprint_id).await?;
+
+        // 保存用户消息
+        let user_message = self
+            .repo
+            .create_message(blueprint_id, "user", &req.content, None)
+            .await?;
+
+        // 获取历史消息
+        let history = self.repo.list_messages(blueprint_id).await?;
+        let checklist = self.build_checklist_from_blueprint(&blueprint);
+
+        // 构建提示词并发送请求
+        let response = self
+            .process_concept_dialogue(history, checklist, req.content)
+            .await?;
+
+        // 解析回答并更新清单和蓝图字段
+        let (updated_checklist, blueprint_updates) =
+            self.parse_user_response(&response, &blueprint).await?;
+
+        // 保存 AI 回复
+        let ai_message = self
+            .repo
+            .create_message(
+                blueprint_id,
+                "assistant",
+                &response,
+                Some(serde_json::to_value(&updated_checklist).unwrap_or_default()),
+            )
+            .await?;
+
+        // 更新蓝图（如果有新信息）
+        if let Some(updates) = blueprint_updates {
+            self.repo.update(blueprint_id, updates).await?;
+        }
+
+        Ok((user_message.into(), ai_message.into()))
+    }
+
+    pub async fn generate_blueprint(
+        &self,
+        blueprint_id: i32,
+        _req: GenerateBlueprintRequest,
+    ) -> AppResult<BlueprintDto> {
+        let blueprint = self.find_by_id(blueprint_id).await?;
+        let checklist = self.build_checklist_from_blueprint(&blueprint);
+
+        if !checklist.is_complete() {
+            return Err(AppError::bad_request(
+                "清单尚未完成，请继续对话完善所有要素",
+            ));
+        }
+
+        // 生成最终蓝图
+        let final_blueprint = self.generate_final_blueprint(&blueprint).await?;
+
+        let updated = self
+            .repo
+            .update(
+                blueprint_id,
+                BlueprintUpdates {
+                    final_blueprint: Some(final_blueprint),
+                    status: Some("completed".to_string()),
+                    title: blueprint.title,
+                    initial_spark: blueprint.initial_spark,
+                    genre: blueprint.genre,
+                    tone: blueprint.tone,
+                    prose_style: blueprint.prose_style,
+                    protagonist_name: blueprint.protagonist_name,
+                    protagonist_drive: blueprint.protagonist_drive,
+                    protagonist_flaw: blueprint.protagonist_flaw,
+                    central_conflict: blueprint.central_conflict,
+                    antagonist: blueprint.antagonist,
+                    inciting_incident: blueprint.inciting_incident,
+                    core_theme: blueprint.core_theme,
+                    working_titles: blueprint.working_titles,
+                    expected_chapters: blueprint.expected_chapters,
+                },
+            )
+            .await?;
+
+        Ok(updated.into())
+    }
+
+    /// 获取原始 Blueprint 模型（用于需要 &Blueprint 的内部操作）
+    pub async fn get_raw(&self, blueprint_id: i32) -> AppResult<Blueprint> {
+        self.find_by_id(blueprint_id).await
+    }
+
+    // ── Private helpers ──
+
+    async fn find_by_id(&self, id: i32) -> AppResult<Blueprint> {
+        self.repo
+            .find_by_id(id)
+            .await?
+            .ok_or_else(|| AppError::not_found("蓝图不存在"))
+    }
+
+    async fn generate_opener(&self) -> AppResult<String> {
+        let system_prompt = include_str!("prompts/concept_dialogue.txt");
+
+        let messages = vec![
+            ChatMessage::system(system_prompt),
+            ChatMessage::user("开始对话"),
+        ];
+
+        let result = self.ai.chat(messages, None, Some(0.8), Some(500)).await?;
+
+        match result {
+            crate::pkg::ai::ChatResult::Content(content) => Ok(content),
+            _ => Ok(
+                "你好！我是文思，你的小说概念构建伙伴。告诉我，你脑海中有什么灵感火花？"
+                    .to_string(),
+            ),
+        }
+    }
+
+    /// 流式生成开场白
+    pub async fn generate_opener_stream(&self) -> AppResult<mpsc::Receiver<AppResult<String>>> {
+        let system_prompt = include_str!("prompts/concept_dialogue.txt");
+        let ai = self.ai.clone();
+
+        let messages = vec![
+            ChatMessage::system(system_prompt),
+            ChatMessage::user("开始对话"),
+        ];
+
+        let stream_rx = ai.chat_stream(messages, None, Some(0.8), Some(500)).await?;
+
+        let (tx, rx) = mpsc::channel(16);
+
+        tokio::spawn(async move {
+            let mut full_content = String::new();
+            let mut rx = stream_rx;
+
+            while let Some(result) = rx.recv().await {
+                match result {
+                    Ok(StreamEvent::Delta(text)) => {
+                        full_content.push_str(&text);
+                        if tx.send(Ok(text)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(StreamEvent::Done) => {
+                        // 如果没有收集到任何内容，发送默认消息
+                        if full_content.is_empty() {
+                            let _ = tx
+                                .send(Ok(
+                                    "你好！我是文思，你的小说概念构建伙伴。告诉我，你脑海中有什么灵感火花？"
+                                        .to_string(),
+                                ))
+                                .await;
+                        }
+                        return;
+                    }
+                    Ok(StreamEvent::ToolCalls(_)) => {}
+                    Err(e) => {
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                }
+            }
+        });
+
+        Ok(rx)
+    }
+
+    async fn process_concept_dialogue(
+        &self,
+        history: Vec<ConceptMessage>,
+        checklist: ConceptChecklist,
+        user_input: String,
+    ) -> AppResult<String> {
+        let system_prompt = include_str!("prompts/concept_dialogue.txt");
+
+        let mut messages = vec![ChatMessage::system(system_prompt)];
+
+        // 添加历史消息
+        for msg in history {
+            match msg.role.as_str() {
+                "user" => messages.push(ChatMessage::user(msg.content)),
+                "assistant" => messages.push(ChatMessage::assistant(msg.content)),
+                _ => {}
+            }
+        }
+
+        // 添加当前清单状态
+        let checklist_info = format!(
+            "\n\n【当前清单状态】\n\
+            核心火花: {}\n\
+            类型与基调: {}, {}\n\
+            文风笔触: {}\n\
+            主角: {}\n\
+            核心冲突: {}\n\
+            对立面: {}\n\
+            催化事件: {}\n\
+            核心主题: {}\n\
+            备选标题: {}\n\
+            预期篇幅: {}",
+            if checklist.initial_spark {
+                "✓"
+            } else {
+                "○"
+            },
+            if checklist.genre { "✓" } else { "○" },
+            if checklist.tone { "✓" } else { "○" },
+            if checklist.prose_style { "✓" } else { "○" },
+            if checklist.protagonist { "✓" } else { "○" },
+            if checklist.central_conflict {
+                "✓"
+            } else {
+                "○"
+            },
+            if checklist.antagonist { "✓" } else { "○" },
+            if checklist.inciting_incident {
+                "✓"
+            } else {
+                "○"
+            },
+            if checklist.core_theme { "✓" } else { "○" },
+            if checklist.working_titles {
+                "✓"
+            } else {
+                "○"
+            },
+            if checklist.expected_chapters {
+                "✓"
+            } else {
+                "○"
+            },
+        );
+
+        messages.push(ChatMessage::user(format!(
+            "{}{}",
+            user_input, checklist_info
+        )));
+
+        let result = self.ai.chat(messages, None, Some(0.7), Some(1000)).await?;
+
+        match result {
+            crate::pkg::ai::ChatResult::Content(content) => Ok(content),
+            _ => Ok("请继续描述你的想法...".to_string()),
+        }
+    }
+
+    /// 流式处理概念对话
+    pub async fn process_concept_dialogue_stream(
+        &self,
+        history: Vec<ConceptMessage>,
+        checklist: ConceptChecklist,
+        user_input: String,
+    ) -> AppResult<mpsc::Receiver<AppResult<String>>> {
+        let system_prompt = include_str!("prompts/concept_dialogue.txt");
+        let ai = self.ai.clone();
+
+        let mut messages = vec![ChatMessage::system(system_prompt)];
+
+        // 添加历史消息
+        for msg in history {
+            match msg.role.as_str() {
+                "user" => messages.push(ChatMessage::user(msg.content)),
+                "assistant" => messages.push(ChatMessage::assistant(msg.content)),
+                _ => {}
+            }
+        }
+
+        // 添加当前清单状态
+        let checklist_info = format!(
+            "\n\n【当前清单状态】\n\
+            核心火花: {}\n\
+            类型与基调: {}, {}\n\
+            文风笔触: {}\n\
+            主角: {}\n\
+            核心冲突: {}\n\
+            对立面: {}\n\
+            催化事件: {}\n\
+            核心主题: {}\n\
+            备选标题: {}\n\
+            预期篇幅: {}",
+            if checklist.initial_spark {
+                "✓"
+            } else {
+                "○"
+            },
+            if checklist.genre { "✓" } else { "○" },
+            if checklist.tone { "✓" } else { "○" },
+            if checklist.prose_style { "✓" } else { "○" },
+            if checklist.protagonist { "✓" } else { "○" },
+            if checklist.central_conflict {
+                "✓"
+            } else {
+                "○"
+            },
+            if checklist.antagonist { "✓" } else { "○" },
+            if checklist.inciting_incident {
+                "✓"
+            } else {
+                "○"
+            },
+            if checklist.core_theme { "✓" } else { "○" },
+            if checklist.working_titles {
+                "✓"
+            } else {
+                "○"
+            },
+            if checklist.expected_chapters {
+                "✓"
+            } else {
+                "○"
+            },
+        );
+
+        messages.push(ChatMessage::user(format!(
+            "{}{}",
+            user_input, checklist_info
+        )));
+
+        let stream_rx = ai
+            .chat_stream(messages, None, Some(0.7), Some(1000))
+            .await?;
+
+        let (tx, rx) = mpsc::channel(16);
+
+        tokio::spawn(async move {
+            let mut full_content = String::new();
+            let mut rx = stream_rx;
+
+            while let Some(result) = rx.recv().await {
+                match result {
+                    Ok(StreamEvent::Delta(text)) => {
+                        full_content.push_str(&text);
+                        if tx.send(Ok(text)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(StreamEvent::Done) => {
+                        if full_content.is_empty() {
+                            let _ = tx.send(Ok("请继续描述你的想法...".to_string())).await;
+                        }
+                        return;
+                    }
+                    Ok(StreamEvent::ToolCalls(_)) => {}
+                    Err(e) => {
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                }
+            }
+        });
+
+        Ok(rx)
+    }
+
+    async fn parse_user_response(
+        &self,
+        response: &str,
+        blueprint: &Blueprint,
+    ) -> AppResult<(ConceptChecklist, Option<BlueprintUpdates>)> {
+        let system_prompt = include_str!("prompts/info_extraction.txt");
+
+        let current_state = format!(
+            "当前已收集的信息：\n\
+            核心火花：{}\n\
+            类型：{}\n\
+            基调：{}\n\
+            文风：{}\n\
+            主角名称：{}\n\
+            主角驱动力：{}\n\
+            主角缺陷：{}\n\
+            核心冲突：{}\n\
+            对立面：{}\n\
+            催化事件：{}\n\
+            核心主题：{}\n\
+            备选标题：{:?}\n\
+            预期篇幅：{}",
+            blueprint.initial_spark.as_deref().unwrap_or("未设定"),
+            blueprint.genre.as_deref().unwrap_or("未设定"),
+            blueprint.tone.as_deref().unwrap_or("未设定"),
+            blueprint.prose_style.as_deref().unwrap_or("未设定"),
+            blueprint.protagonist_name.as_deref().unwrap_or("未设定"),
+            blueprint.protagonist_drive.as_deref().unwrap_or("未设定"),
+            blueprint.protagonist_flaw.as_deref().unwrap_or("未设定"),
+            blueprint.central_conflict.as_deref().unwrap_or("未设定"),
+            blueprint.antagonist.as_deref().unwrap_or("未设定"),
+            blueprint.inciting_incident.as_deref().unwrap_or("未设定"),
+            blueprint.core_theme.as_deref().unwrap_or("未设定"),
+            blueprint.working_titles,
+            blueprint.expected_chapters.unwrap_or(0),
+        );
+
+        let messages = vec![
+            ChatMessage::system(system_prompt),
+            ChatMessage::user(format!("用户回答：{}\n\n{}", response, current_state)),
+        ];
+
+        let result = self.ai.chat(messages, None, Some(0.3), Some(1000)).await?;
+
+        let content = match result {
+            crate::pkg::ai::ChatResult::Content(c) => c,
+            _ => return Ok((self.build_checklist_from_blueprint(blueprint), None)),
+        };
+
+        // 解析 JSON 响应
+        let extracted: serde_json::Value = match serde_json::from_str(&content) {
+            Ok(v) => v,
+            Err(_) => return Ok((self.build_checklist_from_blueprint(blueprint), None)),
+        };
+
+        let mut updates = BlueprintUpdates {
+            title: None,
+            initial_spark: None,
+            genre: None,
+            tone: None,
+            prose_style: None,
+            protagonist_name: None,
+            protagonist_drive: None,
+            protagonist_flaw: None,
+            central_conflict: None,
+            antagonist: None,
+            inciting_incident: None,
+            core_theme: None,
+            working_titles: None,
+            expected_chapters: None,
+            final_blueprint: None,
+            status: None,
+        };
+
+        let mut has_updates = false;
+
+        if let Some(v) = extracted.get("initial_spark").and_then(|v| v.as_str()) {
+            updates.initial_spark = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("genre").and_then(|v| v.as_str()) {
+            updates.genre = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("tone").and_then(|v| v.as_str()) {
+            updates.tone = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("prose_style").and_then(|v| v.as_str()) {
+            updates.prose_style = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("protagonist_name").and_then(|v| v.as_str()) {
+            updates.protagonist_name = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("protagonist_drive").and_then(|v| v.as_str()) {
+            updates.protagonist_drive = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("protagonist_flaw").and_then(|v| v.as_str()) {
+            updates.protagonist_flaw = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("central_conflict").and_then(|v| v.as_str()) {
+            updates.central_conflict = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("antagonist").and_then(|v| v.as_str()) {
+            updates.antagonist = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("inciting_incident").and_then(|v| v.as_str()) {
+            updates.inciting_incident = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(v) = extracted.get("core_theme").and_then(|v| v.as_str()) {
+            updates.core_theme = Some(v.to_string());
+            has_updates = true;
+        }
+        if let Some(arr) = extracted.get("working_titles").and_then(|v| v.as_array()) {
+            let titles: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+            if !titles.is_empty() {
+                updates.working_titles = Some(titles);
+                has_updates = true;
+            }
+        }
+        if let Some(v) = extracted.get("expected_chapters").and_then(|v| v.as_i64()) {
+            updates.expected_chapters = Some(v as i32);
+            has_updates = true;
+        }
+
+        // 构建更新后的清单
+        let updated_checklist = ConceptChecklist {
+            initial_spark: updates.initial_spark.is_some() || blueprint.initial_spark.is_some(),
+            genre: updates.genre.is_some() || blueprint.genre.is_some(),
+            tone: updates.tone.is_some() || blueprint.tone.is_some(),
+            prose_style: updates.prose_style.is_some() || blueprint.prose_style.is_some(),
+            protagonist: (updates.protagonist_name.is_some()
+                || blueprint.protagonist_name.is_some())
+                && (updates.protagonist_drive.is_some() || blueprint.protagonist_drive.is_some())
+                && (updates.protagonist_flaw.is_some() || blueprint.protagonist_flaw.is_some()),
+            central_conflict: updates.central_conflict.is_some()
+                || blueprint.central_conflict.is_some(),
+            antagonist: updates.antagonist.is_some() || blueprint.antagonist.is_some(),
+            inciting_incident: updates.inciting_incident.is_some()
+                || blueprint.inciting_incident.is_some(),
+            core_theme: updates.core_theme.is_some() || blueprint.core_theme.is_some(),
+            working_titles: updates.working_titles.is_some() || blueprint.working_titles.is_some(),
+            expected_chapters: updates.expected_chapters.is_some()
+                || blueprint.expected_chapters.is_some(),
+        };
+
+        Ok((
+            updated_checklist,
+            if has_updates { Some(updates) } else { None },
+        ))
+    }
+
+    async fn generate_final_blueprint(&self, blueprint: &Blueprint) -> AppResult<String> {
+        let system_prompt = include_str!("prompts/blueprint_generation.txt");
+
+        let user_content = format!(
+            "请根据以下信息生成完整的小说概念蓝图：\n\
+            \n核心火花：{}\n\
+            \n类型：{}\n\
+            \n基调：{}\n\
+            \n文风：{}\n\
+            \n主角：{}（驱动力：{}，缺陷：{}）\n\
+            \n核心冲突：{}\n\
+            \n对立面：{}\n\
+            \n催化事件：{}\n\
+            \n核心主题：{}\n\
+            \n备选标题：{:?}\n\
+            \n预期篇幅：{}章",
+            blueprint.initial_spark.as_deref().unwrap_or("未设定"),
+            blueprint.genre.as_deref().unwrap_or("未设定"),
+            blueprint.tone.as_deref().unwrap_or("未设定"),
+            blueprint.prose_style.as_deref().unwrap_or("未设定"),
+            blueprint.protagonist_name.as_deref().unwrap_or("未设定"),
+            blueprint.protagonist_drive.as_deref().unwrap_or("未设定"),
+            blueprint.protagonist_flaw.as_deref().unwrap_or("未设定"),
+            blueprint.central_conflict.as_deref().unwrap_or("未设定"),
+            blueprint.antagonist.as_deref().unwrap_or("未设定"),
+            blueprint.inciting_incident.as_deref().unwrap_or("未设定"),
+            blueprint.core_theme.as_deref().unwrap_or("未设定"),
+            blueprint.working_titles,
+            blueprint.expected_chapters.unwrap_or(0),
+        );
+
+        let messages = vec![
+            ChatMessage::system(system_prompt),
+            ChatMessage::user(user_content),
+        ];
+
+        let result = self.ai.chat(messages, None, Some(0.6), Some(3000)).await?;
+
+        match result {
+            crate::pkg::ai::ChatResult::Content(content) => Ok(content),
+            _ => Ok("蓝图生成失败，请重试".to_string()),
+        }
+    }
+
+    /// 流式生成最终蓝图
+    pub async fn generate_final_blueprint_stream(
+        &self,
+        blueprint: &Blueprint,
+    ) -> AppResult<mpsc::Receiver<AppResult<String>>> {
+        let system_prompt = include_str!("prompts/blueprint_generation.txt");
+        let ai = self.ai.clone();
+
+        let user_content = format!(
+            "请根据以下信息生成完整的小说概念蓝图：\n\
+            \n核心火花：{}\n\
+            \n类型：{}\n\
+            \n基调：{}\n\
+            \n文风：{}\n\
+            \n主角：{}（驱动力：{}，缺陷：{}）\n\
+            \n核心冲突：{}\n\
+            \n对立面：{}\n\
+            \n催化事件：{}\n\
+            \n核心主题：{}\n\
+            \n备选标题：{:?}\n\
+            \n预期篇幅：{}章",
+            blueprint.initial_spark.as_deref().unwrap_or("未设定"),
+            blueprint.genre.as_deref().unwrap_or("未设定"),
+            blueprint.tone.as_deref().unwrap_or("未设定"),
+            blueprint.prose_style.as_deref().unwrap_or("未设定"),
+            blueprint.protagonist_name.as_deref().unwrap_or("未设定"),
+            blueprint.protagonist_drive.as_deref().unwrap_or("未设定"),
+            blueprint.protagonist_flaw.as_deref().unwrap_or("未设定"),
+            blueprint.central_conflict.as_deref().unwrap_or("未设定"),
+            blueprint.antagonist.as_deref().unwrap_or("未设定"),
+            blueprint.inciting_incident.as_deref().unwrap_or("未设定"),
+            blueprint.core_theme.as_deref().unwrap_or("未设定"),
+            blueprint.working_titles,
+            blueprint.expected_chapters.unwrap_or(0),
+        );
+
+        let messages = vec![
+            ChatMessage::system(system_prompt),
+            ChatMessage::user(user_content),
+        ];
+
+        let stream_rx = ai
+            .chat_stream(messages, None, Some(0.6), Some(3000))
+            .await?;
+
+        let (tx, rx) = mpsc::channel(16);
+
+        tokio::spawn(async move {
+            let mut full_content = String::new();
+            let mut rx = stream_rx;
+
+            while let Some(result) = rx.recv().await {
+                match result {
+                    Ok(StreamEvent::Delta(text)) => {
+                        full_content.push_str(&text);
+                        if tx.send(Ok(text)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(StreamEvent::Done) => {
+                        if full_content.is_empty() {
+                            let _ = tx.send(Ok("蓝图生成失败，请重试".to_string())).await;
+                        }
+                        return;
+                    }
+                    Ok(StreamEvent::ToolCalls(_)) => {}
+                    Err(e) => {
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                }
+            }
+        });
+
+        Ok(rx)
+    }
+
+    /// 流式将蓝图应用到小说
+    pub async fn apply_to_novel_stream(
+        &self,
+        blueprint_id: i32,
+        req: super::dto::ApplyToNovelRequest,
+    ) -> AppResult<mpsc::Receiver<super::dto::ApplyProgressEvent>> {
+        let blueprint = self.find_by_id(blueprint_id).await?;
+
+        // 检查蓝图是否已完成
+        if blueprint.status != "completed" {
+            return Err(AppError::bad_request(
+                "蓝图尚未完成，请先完成概念对话并生成蓝图",
+            ));
+        }
+
+        // 获取关联的小说
+        let novel = self
+            .repo
+            .find_novel_by_id(blueprint.novel_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("关联的小说不存在"))?;
+
+        // 获取对话历史
+        let messages = self.repo.list_messages(blueprint_id).await?;
+
+        let (tx, rx) = mpsc::channel(16);
+        let repo = self.repo.clone();
+        let ai = self.ai.clone();
+        let custom_name = req.custom_name;
+
+        tokio::spawn(async move {
+            // 发送开始事件
+            let _ = tx
+                .send(super::dto::ApplyProgressEvent::Started {
+                    blueprint_id,
+                    novel_id: novel.id,
+                })
+                .await;
+
+            // 构建提示词
+            let system_prompt = include_str!("prompts/apply_to_novel.txt");
+
+            let dialogue_history = messages
+                .iter()
+                .map(|m| format!("【{}】{}", m.role, m.content))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+
+            let blueprint_info = format!(
+                "## 蓝图结构化数据\n\
+                - 核心火花：{}\n\
+                - 类型：{}\n\
+                - 基调：{}\n\
+                - 文风：{}\n\
+                - 主角：{}（驱动力：{}，缺陷：{}）\n\
+                - 核心冲突：{}\n\
+                - 对立面：{}\n\
+                - 催化事件：{}\n\
+                - 核心主题：{}\n\
+                - 备选标题：{:?}\n\
+                - 预期篇幅：{}章",
+                blueprint.initial_spark.as_deref().unwrap_or("未设定"),
+                blueprint.genre.as_deref().unwrap_or("未设定"),
+                blueprint.tone.as_deref().unwrap_or("未设定"),
+                blueprint.prose_style.as_deref().unwrap_or("未设定"),
+                blueprint.protagonist_name.as_deref().unwrap_or("未设定"),
+                blueprint.protagonist_drive.as_deref().unwrap_or("未设定"),
+                blueprint.protagonist_flaw.as_deref().unwrap_or("未设定"),
+                blueprint.central_conflict.as_deref().unwrap_or("未设定"),
+                blueprint.antagonist.as_deref().unwrap_or("未设定"),
+                blueprint.inciting_incident.as_deref().unwrap_or("未设定"),
+                blueprint.core_theme.as_deref().unwrap_or("未设定"),
+                blueprint.working_titles,
+                blueprint.expected_chapters.unwrap_or(0),
+            );
+
+            let user_content = format!(
+                "## 概念对话记录\n\n{}\n\n{}\n\n请根据以上信息提取小说基本信息，返回JSON格式。",
+                dialogue_history, blueprint_info
+            );
+
+            let chat_messages = vec![
+                ChatMessage::system(system_prompt),
+                ChatMessage::user(user_content),
+            ];
+
+            // 发送处理中事件
+            let _ = tx
+                .send(super::dto::ApplyProgressEvent::Processing {
+                    progress: 10,
+                    message: "正在分析对话记录和蓝图信息...".to_string(),
+                })
+                .await;
+
+            // 调用AI流式处理
+            let stream_result = ai
+                .chat_stream(chat_messages, None, Some(0.3), Some(2000))
+                .await;
+
+            let mut stream_rx = match stream_result {
+                Ok(rx) => rx,
+                Err(e) => {
+                    let _ = tx
+                        .send(super::dto::ApplyProgressEvent::Error {
+                            message: format!("AI调用失败: {}", e),
+                        })
+                        .await;
+                    return;
+                }
+            };
+
+            let mut full_response = String::new();
+            let mut progress = 20u8;
+
+            while let Some(result) = stream_rx.recv().await {
+                match result {
+                    Ok(StreamEvent::Delta(text)) => {
+                        full_response.push_str(&text);
+                        // 更新进度
+                        progress = std::cmp::min(progress + 1, 70);
+                        let _ = tx
+                            .send(super::dto::ApplyProgressEvent::Processing {
+                                progress,
+                                message: "AI正在提取小说信息...".to_string(),
+                            })
+                            .await;
+                    }
+                    Ok(StreamEvent::Done) => break,
+                    Ok(StreamEvent::ToolCalls(_)) => {}
+                    Err(e) => {
+                        let _ = tx
+                            .send(super::dto::ApplyProgressEvent::Error {
+                                message: format!("AI处理失败: {}", e),
+                            })
+                            .await;
+                        return;
+                    }
+                }
+            }
+
+            // 发送解析事件
+            let _ = tx
+                .send(super::dto::ApplyProgressEvent::Parsing { progress: 75 })
+                .await;
+
+            // 解析JSON响应
+            let extracted_info: super::dto::ExtractedNovelInfo =
+                match Self::parse_novel_info(&full_response) {
+                    Ok(info) => info,
+                    Err(e) => {
+                        let _ = tx
+                            .send(super::dto::ApplyProgressEvent::Error {
+                                message: format!("解析AI响应失败: {}", e),
+                            })
+                            .await;
+                        return;
+                    }
+                };
+
+            // 发送保存事件
+            let _ = tx
+                .send(super::dto::ApplyProgressEvent::Saving { progress: 85 })
+                .await;
+
+            // 使用自定义名称（如果有）
+            let final_name = custom_name.unwrap_or(extracted_info.name);
+
+            // 更新小说
+            let updated_novel = match repo
+                .update_novel_from_blueprint(
+                    novel.id,
+                    Some(&final_name),
+                    Some(&extracted_info.description),
+                    Some(&extracted_info.genre),
+                    Some(&extracted_info.worldview),
+                    Some(&extracted_info.outline),
+                    Some(extracted_info.total_chapters),
+                )
+                .await
+            {
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = tx
+                        .send(super::dto::ApplyProgressEvent::Error {
+                            message: format!("保存失败: {}", e),
+                        })
+                        .await;
+                    return;
+                }
+            };
+
+            // 发送完成事件
+            let _ = tx
+                .send(super::dto::ApplyProgressEvent::Completed {
+                    progress: 100,
+                    result: super::dto::ApplyToNovelResult {
+                        novel_id: updated_novel.id,
+                        novel_name: updated_novel.name,
+                        genre: extracted_info.genre,
+                        total_chapters: extracted_info.total_chapters,
+                        protagonist_name: extracted_info.protagonist_name,
+                        updated_fields: vec![
+                            "name".to_string(),
+                            "description".to_string(),
+                            "genre".to_string(),
+                            "worldview".to_string(),
+                            "outline".to_string(),
+                            "total_chapters".to_string(),
+                        ],
+                    },
+                })
+                .await;
+        });
+
+        Ok(rx)
+    }
+
+    /// 解析AI返回的小说信息JSON
+    fn parse_novel_info(response: &str) -> AppResult<super::dto::ExtractedNovelInfo> {
+        // 尝试提取JSON部分
+        let json_str = if response.contains("```json") {
+            // 提取代码块中的JSON
+            let start = response.find("```json").map(|i| i + 7).unwrap_or(0);
+            let end = response.find("```").unwrap_or(response.len());
+            &response[start..end]
+        } else if response.contains('{') {
+            // 尝试找到JSON对象
+            let start = response.find('{').unwrap_or(0);
+            let end = response.rfind('}').map(|i| i + 1).unwrap_or(response.len());
+            &response[start..end]
+        } else {
+            response
+        };
+
+        let info: super::dto::ExtractedNovelInfo =
+            serde_json::from_str(json_str.trim()).map_err(|e| {
+                AppError::bad_request(&format!("JSON解析失败: {}，原始响应: {}", e, json_str))
+            })?;
+
+        Ok(info)
+    }
+}

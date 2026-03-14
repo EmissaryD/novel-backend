@@ -294,3 +294,47 @@ CREATE TRIGGER trg_system_settings_updated_at
     BEFORE UPDATE ON system_settings
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
+
+-- ========== 202603140002_blueprints.sql ==========
+
+CREATE TABLE IF NOT EXISTS blueprints (
+    id SERIAL PRIMARY KEY,
+    novel_id INTEGER NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'draft',
+    title TEXT,
+    initial_spark TEXT,
+    genre TEXT,
+    tone TEXT,
+    prose_style TEXT,
+    protagonist_name TEXT,
+    protagonist_drive TEXT,
+    protagonist_flaw TEXT,
+    central_conflict TEXT,
+    antagonist TEXT,
+    inciting_incident TEXT,
+    core_theme TEXT,
+    working_titles TEXT[],
+    expected_chapters INTEGER,
+    final_blueprint TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_blueprints_novel_id ON blueprints (novel_id);
+
+CREATE TRIGGER trg_blueprints_updated_at
+    BEFORE UPDATE ON blueprints
+    FOR EACH ROW
+    EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS concept_messages (
+    id SERIAL PRIMARY KEY,
+    blueprint_id INTEGER NOT NULL REFERENCES blueprints(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    checklist_snapshot JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_concept_messages_blueprint_id ON concept_messages (blueprint_id);
+CREATE INDEX idx_concept_messages_created_at ON concept_messages (blueprint_id, created_at);
