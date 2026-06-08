@@ -836,3 +836,45 @@ Authorization: Bearer {{accessToken}}
 DELETE {{baseUrl}}/api/v1/novels/{{novelId}}/blueprints/{{blueprintId}}
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
+
+# ============================================================
+# AI 创作 Agent
+# ============================================================
+
+### 获取创作流程计划
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/plan
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 一次性生成 story bible + 章节纲 + 伏笔规划
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/run
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "chapter_count": 30,
+  "stages": [
+    "novel",
+    "world",
+    "cast",
+    "locations",
+    "items",
+    "outline",
+    "plot_points",
+    "foreshadowings"
+  ],
+  "extra_instructions": "偏都市奇幻悬疑，单章节奏紧凑，伏笔要可回收。"
+}
+
+### 生成第 1 章正文
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/chapters/1/draft
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "target_words": 3000,
+  "overwrite": true,
+  "extra_instructions": "开场要直接进入案件现场，不要慢热铺垫。"
+}

@@ -1,0 +1,2179 @@
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, de::DeserializeOwned};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::{
+    common::error::{AppError, AppResult},
+    features::{
+        agents::dto::{
+            AgentRecord, AgentStageResult, CreationPlanResponse, CreationPlanStage,
+            CreationRunResponse, CreationStage, DraftChapterRequest, DraftChapterResponse,
+            RunCreationRequest, default_bootstrap_stages,
+        },
+        chapters::Chapter,
+        characters::{Character, CharacterRelationship},
+        forces::Force,
+        foreshadowings::model::Foreshadowing,
+        items::model::Item,
+        locations::model::Location,
+        novels::{Novel, WritingConfig},
+        outlines::Outline,
+        plot_points::model::PlotPoint,
+        world_settings::model::WorldSetting,
+    },
+    pkg::ai::{AiService, ChatMessage, ChatResult},
+};
+
+#[derive(Clone)]
+pub struct CreationAgentService {
+    db: PgPool,
+    ai: AiService,
+    model_name: String,
+}
+
+impl CreationAgentService {
+    pub fn new(db: PgPool, ai: AiService, model_name: String) -> Self {
+        Self { db, ai, model_name }
+    }
+
+    pub async fn plan(&self, user_id: Uuid, novel_id: i32) -> AppResult<CreationPlanResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        Ok(CreationPlanResponse {
+            novel_id,
+            stages: vec![
+                CreationPlanStage {
+                    stage: CreationStage::Novel,
+                    title: CreationStage::Novel.title(),
+                    description: "根据蓝图回填作品简介、题材、主题、世界观、总纲和预计章节数。",
+                    writes: vec!["novels"],
+                    dependencies: vec![],
+                    approval_gate: true,
+                },
+                CreationPlanStage {
+                    stage: CreationStage::World,
+                    title: CreationStage::World.title(),
+                    description: "生成力量体系、世界规则、历史背景、社会结构等 story bible 设定。",
+                    writes: vec!["world_settings"],
+                    dependencies: vec![CreationStage::Novel],
+                    approval_gate: true,
+                },
+                CreationPlanStage {
+                    stage: CreationStage::Cast,
+                    title: CreationStage::Cast.title(),
+                    description: "生成势力、主角、反派、配角和人物关系，并设置主角引用。",
+                    writes: vec![
+                        "forces",
+                        "characters",
+                        "character_relationships",
+                        "novels.protagonist_id",
+                    ],
+                    dependencies: vec![CreationStage::Novel],
+                    approval_gate: true,
+                },
+                CreationPlanStage {
+                    stage: CreationStage::Locations,
+                    title: CreationStage::Locations.title(),
+                    description: "生成关键地点和地理/势力归属网络。",
+                    writes: vec!["locations"],
+                    dependencies: vec![CreationStage::World, CreationStage::Cast],
+                    approval_gate: false,
+                },
+                CreationPlanStage {
+                    stage: CreationStage::Items,
+                    title: CreationStage::Items.title(),
+                    description: "生成关键道具、线索物、能力限制和当前归属。",
+                    writes: vec!["items"],
+                    dependencies: vec![
+                        CreationStage::World,
+                        CreationStage::Cast,
+                        CreationStage::Locations,
+                    ],
+                    approval_gate: false,
+                },
+                CreationPlanStage {
+                    stage: CreationStage::Outline,
+                    title: CreationStage::Outline.title(),
+                    description: "生成全书章节纲，每章包含目标、冲突、转折、结果和伏笔摘要。",
+                    writes: vec!["outlines"],
+                    dependencies: vec![CreationStage::Novel, CreationStage::Cast],
+                    approval_gate: true,
+                },
+                CreationPlanStage {
+                    stage: CreationStage::PlotPoints,
+                    title: CreationStage::PlotPoints.title(),
+                    description: "生成主线、支线、反转、高潮等可跟踪剧情点。",
+                    writes: vec!["plot_points"],
+                    dependencies: vec![CreationStage::Outline],
+                    approval_gate: false,
+                },
+                CreationPlanStage {
+                    stage: CreationStage::Foreshadowings,
+                    title: CreationStage::Foreshadowings.title(),
+                    description: "生成伏笔投放和回收计划，绑定章节纲、角色或物品。",
+                    writes: vec!["foreshadowings"],
+                    dependencies: vec![CreationStage::Outline, CreationStage::PlotPoints],
+                    approval_gate: false,
+                },
+            ],
+        })
+    }
+
+    pub async fn run(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunCreationRequest,
+    ) -> AppResult<CreationRunResponse> {
+        let novel = self.find_owned_novel(user_id, novel_id).await?;
+        let stages = normalize_stages(req.stages)?;
+        let stage_set: HashSet<CreationStage> = stages.iter().copied().collect();
+        let chapter_count = normalize_chapter_count(req.chapter_count, novel.total_chapters);
+        let context = self.load_context(novel_id, None).await?;
+        let prompt =
+            build_bootstrap_prompt(&context, &stages, chapter_count, req.extra_instructions);
+
+        let (package, log_id) = self
+            .generate_json::<CreationPackage>(
+                novel_id,
+                None,
+                None,
+                "agent.creation.bootstrap",
+                prompt,
+                0.35,
+                7000,
+            )
+            .await?;
+
+        let mut results = Vec::new();
+
+        if stage_set.contains(&CreationStage::Novel) {
+            results.push(
+                self.persist_novel(novel_id, &package, chapter_count)
+                    .await?,
+            );
+        }
+        if stage_set.contains(&CreationStage::World) {
+            results.push(
+                self.persist_world_settings(novel_id, &package.world_settings)
+                    .await?,
+            );
+        }
+        if stage_set.contains(&CreationStage::Cast) {
+            results.push(self.persist_cast(novel_id, &package).await?);
+        }
+        if stage_set.contains(&CreationStage::Locations) {
+            results.push(self.persist_locations(novel_id, &package.locations).await?);
+        }
+        if stage_set.contains(&CreationStage::Items) {
+            results.push(self.persist_items(novel_id, &package.items).await?);
+        }
+        if stage_set.contains(&CreationStage::Outline) {
+            results.push(self.persist_outlines(novel_id, &package.outlines).await?);
+        }
+        if stage_set.contains(&CreationStage::PlotPoints) {
+            results.push(
+                self.persist_plot_points(novel_id, &package.plot_points)
+                    .await?,
+            );
+        }
+        if stage_set.contains(&CreationStage::Foreshadowings) {
+            results.push(
+                self.persist_foreshadowings(novel_id, &package.foreshadowings)
+                    .await?,
+            );
+        }
+
+        Ok(CreationRunResponse {
+            novel_id,
+            stages: results,
+            generation_log_id: log_id,
+        })
+    }
+
+    pub async fn draft_chapter(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        chapter_index: i32,
+        req: DraftChapterRequest,
+    ) -> AppResult<DraftChapterResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        if chapter_index < 1 {
+            return Err(AppError::bad_request("章节序号必须大于 0"));
+        }
+
+        let overwrite = req.overwrite.unwrap_or(true);
+        if !overwrite {
+            if let Some(existing) = self.find_chapter_by_index(novel_id, chapter_index).await? {
+                if existing
+                    .main_text
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                {
+                    return Ok(DraftChapterResponse {
+                        novel_id,
+                        chapter_id: existing.id,
+                        chapter_index: existing.chapter_index,
+                        title: existing.title,
+                        word_count: existing.word_count,
+                        status: existing.status,
+                        version: existing.version,
+                        generation_log_id: None,
+                    });
+                }
+            }
+        }
+
+        let context = self.load_context(novel_id, Some(chapter_index)).await?;
+        let target_words = req.target_words.unwrap_or(context.target_words_per_chapter);
+        let prompt = build_chapter_prompt(
+            &context,
+            chapter_index,
+            target_words.clamp(500, 20_000),
+            req.extra_instructions,
+        );
+        let (draft, log_id) = self
+            .generate_json::<ChapterDraftSpec>(
+                novel_id,
+                None,
+                context.current_outline_id,
+                "agent.creation.chapter_draft",
+                prompt,
+                0.65,
+                6000,
+            )
+            .await?;
+
+        let outline_id = context.current_outline_id;
+        let chapter = self
+            .upsert_chapter(
+                novel_id,
+                chapter_index,
+                outline_id,
+                draft.title.as_deref(),
+                draft.summary.as_deref(),
+                Some(&draft.main_text),
+                "generated",
+            )
+            .await?;
+        self.insert_chapter_version(&chapter, &draft.main_text, draft.summary.as_deref())
+            .await?;
+
+        Ok(DraftChapterResponse {
+            novel_id,
+            chapter_id: chapter.id,
+            chapter_index: chapter.chapter_index,
+            title: chapter.title,
+            word_count: chapter.word_count,
+            status: chapter.status,
+            version: chapter.version,
+            generation_log_id: log_id,
+        })
+    }
+
+    async fn find_owned_novel(&self, user_id: Uuid, novel_id: i32) -> AppResult<Novel> {
+        let novel = sqlx::query_as::<_, Novel>("SELECT * FROM novels WHERE id = $1")
+            .bind(novel_id)
+            .fetch_optional(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("小说不存在"))?;
+        if novel.user_id != user_id {
+            return Err(AppError::forbidden("无权操作该小说"));
+        }
+        Ok(novel)
+    }
+
+    async fn generate_json<T: DeserializeOwned>(
+        &self,
+        novel_id: i32,
+        chapter_id: Option<i32>,
+        outline_id: Option<i32>,
+        action: &str,
+        prompt: String,
+        temperature: f32,
+        max_tokens: u32,
+    ) -> AppResult<(T, Option<i32>)> {
+        let messages = vec![
+            ChatMessage::system(
+                "你是一个严谨的长篇小说创作 agent。只返回可解析 JSON，不要 Markdown，不要解释。",
+            ),
+            ChatMessage::user(prompt.clone()),
+        ];
+
+        let content = match self
+            .ai
+            .chat(messages, None, Some(temperature), Some(max_tokens))
+            .await
+        {
+            Ok(ChatResult::Content(content)) => content,
+            Ok(ChatResult::ToolCalls(_)) => {
+                let message = "AI 返回了工具调用，但该流程只接受 JSON 内容";
+                let _ = self
+                    .log_generation(
+                        novel_id,
+                        chapter_id,
+                        outline_id,
+                        action,
+                        Some(&prompt),
+                        None,
+                        "failed",
+                        Some(message),
+                    )
+                    .await;
+                return Err(AppError::internal(message));
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let _ = self
+                    .log_generation(
+                        novel_id,
+                        chapter_id,
+                        outline_id,
+                        action,
+                        Some(&prompt),
+                        None,
+                        "failed",
+                        Some(&message),
+                    )
+                    .await;
+                return Err(err);
+            }
+        };
+
+        match parse_json_response::<T>(&content) {
+            Ok(value) => {
+                let log_id = self
+                    .log_generation(
+                        novel_id,
+                        chapter_id,
+                        outline_id,
+                        action,
+                        Some(&prompt),
+                        Some(&content),
+                        "succeeded",
+                        None,
+                    )
+                    .await
+                    .map(|log| log.id)
+                    .ok();
+                Ok((value, log_id))
+            }
+            Err(err) => {
+                let message = err.to_string();
+                let _ = self
+                    .log_generation(
+                        novel_id,
+                        chapter_id,
+                        outline_id,
+                        action,
+                        Some(&prompt),
+                        Some(&content),
+                        "failed",
+                        Some(&message),
+                    )
+                    .await;
+                Err(AppError::internal(format!("AI JSON 解析失败: {message}")))
+            }
+        }
+    }
+
+    async fn log_generation(
+        &self,
+        novel_id: i32,
+        chapter_id: Option<i32>,
+        outline_id: Option<i32>,
+        action: &str,
+        input_prompt: Option<&str>,
+        output_text: Option<&str>,
+        status: &str,
+        error_message: Option<&str>,
+    ) -> AppResult<GenerationLogRow> {
+        sqlx::query_as::<_, GenerationLogRow>(
+            r#"INSERT INTO generation_logs
+               (novel_id, chapter_id, outline_id, action, input_prompt, output_text, model_name, status, error_message)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+               RETURNING id"#,
+        )
+        .bind(novel_id)
+        .bind(chapter_id)
+        .bind(outline_id)
+        .bind(action)
+        .bind(input_prompt)
+        .bind(output_text)
+        .bind(&self.model_name)
+        .bind(status)
+        .bind(error_message)
+        .fetch_one(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn load_context(
+        &self,
+        novel_id: i32,
+        chapter_index: Option<i32>,
+    ) -> AppResult<StoryContext> {
+        let novel = sqlx::query_as::<_, Novel>("SELECT * FROM novels WHERE id = $1")
+            .bind(novel_id)
+            .fetch_one(&self.db)
+            .await?;
+        let writing_config =
+            sqlx::query_as::<_, WritingConfig>("SELECT * FROM writing_configs WHERE novel_id = $1")
+                .bind(novel_id)
+                .fetch_optional(&self.db)
+                .await?;
+        let blueprint = sqlx::query_scalar::<_, String>(
+            r#"SELECT COALESCE(final_blueprint, initial_spark, '')
+               FROM blueprints
+               WHERE novel_id = $1
+               ORDER BY CASE WHEN status = 'completed' THEN 0 ELSE 1 END, updated_at DESC
+               LIMIT 1"#,
+        )
+        .bind(novel_id)
+        .fetch_optional(&self.db)
+        .await?;
+
+        let world_settings = self.load_named_lines(
+            "SELECT CONCAT(COALESCE(category, '通用'), ' / ', name, ': ', COALESCE(content, '')) FROM world_settings WHERE novel_id = $1 ORDER BY category, name LIMIT 40",
+            novel_id,
+        ).await?;
+        let forces = self.load_named_lines(
+            "SELECT CONCAT(name, ': ', COALESCE(description, ''), ' ', COALESCE(ideology, ''), ' ', COALESCE(position, '')) FROM forces WHERE novel_id = $1 ORDER BY id LIMIT 30",
+            novel_id,
+        ).await?;
+        let characters = self.load_named_lines(
+            "SELECT CONCAT(name, ': ', COALESCE(identity, ''), ' ', COALESCE(goal, ''), ' ', COALESCE(personality, '')) FROM characters WHERE novel_id = $1 ORDER BY is_protagonist DESC, is_important DESC, id LIMIT 50",
+            novel_id,
+        ).await?;
+        let locations = self.load_named_lines(
+            "SELECT CONCAT(name, ': ', COALESCE(description, '')) FROM locations WHERE novel_id = $1 ORDER BY name LIMIT 40",
+            novel_id,
+        ).await?;
+        let items = self.load_named_lines(
+            "SELECT CONCAT(name, ': ', COALESCE(description, ''), ' ', COALESCE(ability, '')) FROM items WHERE novel_id = $1 ORDER BY is_plot_item DESC, name LIMIT 40",
+            novel_id,
+        ).await?;
+        let outlines = self.load_named_lines(
+            "SELECT CONCAT('第', chapter_index, '章 ', COALESCE(title, ''), ': ', COALESCE(summary, '')) FROM outlines WHERE novel_id = $1 ORDER BY chapter_index LIMIT 220",
+            novel_id,
+        ).await?;
+        let plot_points = self.load_named_lines(
+            "SELECT CONCAT(COALESCE(type, '剧情点'), ' / ', title, ': ', COALESCE(content, '')) FROM plot_points WHERE novel_id = $1 ORDER BY created_at DESC LIMIT 80",
+            novel_id,
+        ).await?;
+        let foreshadowings = self.load_named_lines(
+            "SELECT CONCAT(title, ': ', content, ' -> ', COALESCE(expected_payoff, '')) FROM foreshadowings WHERE novel_id = $1 ORDER BY created_at DESC LIMIT 80",
+            novel_id,
+        ).await?;
+        let previous_chapter = if let Some(index) = chapter_index {
+            self.load_previous_chapter_summary(novel_id, index).await?
+        } else {
+            None
+        };
+        let current_outline = if let Some(index) = chapter_index {
+            self.find_outline_by_index(novel_id, index).await?
+        } else {
+            None
+        };
+
+        Ok(StoryContext {
+            novel,
+            target_words_per_chapter: writing_config
+                .as_ref()
+                .map(|config| config.target_words_per_chapter)
+                .unwrap_or(3000),
+            writing_config,
+            blueprint,
+            world_settings,
+            forces,
+            characters,
+            locations,
+            items,
+            outlines,
+            plot_points,
+            foreshadowings,
+            previous_chapter,
+            current_outline_id: current_outline.as_ref().map(|outline| outline.id),
+            current_outline,
+        })
+    }
+
+    async fn load_named_lines(&self, query: &str, novel_id: i32) -> AppResult<Vec<String>> {
+        sqlx::query_scalar::<_, String>(query)
+            .bind(novel_id)
+            .fetch_all(&self.db)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn load_previous_chapter_summary(
+        &self,
+        novel_id: i32,
+        chapter_index: i32,
+    ) -> AppResult<Option<String>> {
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT CONCAT('第', chapter_index, '章 ', COALESCE(title, ''), ': ', COALESCE(summary, LEFT(COALESCE(main_text, ''), 800)))
+               FROM chapters
+               WHERE novel_id = $1 AND chapter_index < $2
+               ORDER BY chapter_index DESC
+               LIMIT 1"#,
+        )
+        .bind(novel_id)
+        .bind(chapter_index)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn persist_novel(
+        &self,
+        novel_id: i32,
+        package: &CreationPackage,
+        chapter_count: i32,
+    ) -> AppResult<AgentStageResult> {
+        let spec = package.novel.as_ref();
+        let updated = sqlx::query_as::<_, Novel>(
+            r#"UPDATE novels SET
+                name = COALESCE($2, name),
+                description = COALESCE($3, description),
+                genre = COALESCE($4, genre),
+                topic = COALESCE($5, topic),
+                worldview = COALESCE($6, worldview),
+                outline = COALESCE($7, outline),
+                total_chapters = COALESCE($8, total_chapters),
+                status = COALESCE($9, status)
+               WHERE id = $1
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(spec.and_then(|value| clean_opt(value.name.as_deref())))
+        .bind(spec.and_then(|value| clean_opt(value.description.as_deref())))
+        .bind(spec.and_then(|value| clean_opt(value.genre.as_deref())))
+        .bind(spec.and_then(|value| clean_opt(value.topic.as_deref())))
+        .bind(spec.and_then(|value| clean_opt(value.worldview.as_deref())))
+        .bind(spec.and_then(|value| clean_opt(value.outline.as_deref())))
+        .bind(
+            spec.and_then(|value| value.total_chapters)
+                .or(Some(chapter_count)),
+        )
+        .bind(Some("ongoing"))
+        .fetch_one(&self.db)
+        .await?;
+
+        Ok(stage_result(
+            CreationStage::Novel,
+            "updated",
+            "作品定位已回填",
+            vec![record("novel", updated.id, Some(updated.name), "updated")],
+        ))
+    }
+
+    async fn persist_world_settings(
+        &self,
+        novel_id: i32,
+        settings: &[WorldSettingSpec],
+    ) -> AppResult<AgentStageResult> {
+        let mut records = Vec::new();
+        for spec in settings {
+            let Some(name) = clean_opt(spec.name.as_deref()) else {
+                continue;
+            };
+            let category = clean_opt(spec.category.as_deref()).unwrap_or("通用");
+            let (setting, action) = self
+                .upsert_world_setting(novel_id, category, name, spec.content.as_deref())
+                .await?;
+            records.push(record(
+                "world_setting",
+                setting.id,
+                Some(setting.name),
+                action,
+            ));
+        }
+        Ok(stage_result(
+            CreationStage::World,
+            "succeeded",
+            format!("写入 {} 个世界设定", records.len()),
+            records,
+        ))
+    }
+
+    async fn persist_cast(
+        &self,
+        novel_id: i32,
+        package: &CreationPackage,
+    ) -> AppResult<AgentStageResult> {
+        let mut records = Vec::new();
+
+        for spec in &package.forces {
+            let Some(name) = clean_opt(spec.name.as_deref()) else {
+                continue;
+            };
+            let (force, action) = self
+                .upsert_force(
+                    novel_id,
+                    name,
+                    spec.description.as_deref(),
+                    spec.ideology.as_deref(),
+                    spec.attitude.as_deref(),
+                    spec.position.as_deref(),
+                    None,
+                )
+                .await?;
+            records.push(record("force", force.id, Some(force.name), action));
+        }
+
+        let mut force_ids = self.load_name_id_map("forces", novel_id).await?;
+        for spec in &package.characters {
+            let Some(name) = clean_opt(spec.name.as_deref()) else {
+                continue;
+            };
+            let force_id = spec
+                .force_name
+                .as_deref()
+                .and_then(clean_str)
+                .and_then(|name| force_ids.get(name).copied());
+            let (character, action) = self
+                .upsert_character(novel_id, spec, name, force_id)
+                .await?;
+            records.push(record(
+                "character",
+                character.id,
+                Some(character.name.clone()),
+                action,
+            ));
+            if character.is_protagonist {
+                self.set_novel_protagonist(novel_id, character.id).await?;
+            }
+        }
+
+        let character_ids = self.load_name_id_map("characters", novel_id).await?;
+        force_ids = self.load_name_id_map("forces", novel_id).await?;
+
+        for spec in &package.forces {
+            let Some(force_name) = clean_opt(spec.name.as_deref()) else {
+                continue;
+            };
+            let Some(leader_name) = spec.leader_name.as_deref().and_then(clean_str) else {
+                continue;
+            };
+            let Some(force_id) = force_ids.get(force_name).copied() else {
+                continue;
+            };
+            let Some(leader_id) = character_ids.get(leader_name).copied() else {
+                continue;
+            };
+            self.update_force_leader(force_id, leader_id).await?;
+        }
+
+        for spec in &package.relationships {
+            let Some(from_name) = clean_opt(spec.character_name.as_deref()) else {
+                continue;
+            };
+            let Some(to_name) = clean_opt(spec.related_character_name.as_deref()) else {
+                continue;
+            };
+            let (Some(character_id), Some(related_id)) = (
+                character_ids.get(from_name).copied(),
+                character_ids.get(to_name).copied(),
+            ) else {
+                continue;
+            };
+            let (relationship, action) = self
+                .upsert_relationship(
+                    novel_id,
+                    character_id,
+                    related_id,
+                    spec.relation_type.as_deref(),
+                    spec.description.as_deref(),
+                    spec.intimacy.unwrap_or(0),
+                )
+                .await?;
+            records.push(record(
+                "character_relationship",
+                relationship.id,
+                spec.relation_type.clone(),
+                action,
+            ));
+        }
+
+        Ok(stage_result(
+            CreationStage::Cast,
+            "succeeded",
+            format!("写入 {} 条人物/势力数据", records.len()),
+            records,
+        ))
+    }
+
+    async fn persist_locations(
+        &self,
+        novel_id: i32,
+        locations: &[LocationSpec],
+    ) -> AppResult<AgentStageResult> {
+        let mut records = Vec::new();
+        let force_ids = self.load_name_id_map("forces", novel_id).await?;
+
+        for spec in locations {
+            let Some(name) = clean_opt(spec.name.as_deref()) else {
+                continue;
+            };
+            let faction_id = spec
+                .faction_name
+                .as_deref()
+                .and_then(clean_str)
+                .and_then(|name| force_ids.get(name).copied());
+            let (location, action) = self
+                .upsert_location(
+                    novel_id,
+                    name,
+                    None,
+                    spec.description.as_deref(),
+                    faction_id,
+                )
+                .await?;
+            records.push(record("location", location.id, Some(location.name), action));
+        }
+
+        let location_ids = self.load_name_id_map("locations", novel_id).await?;
+        for spec in locations {
+            let Some(name) = clean_opt(spec.name.as_deref()) else {
+                continue;
+            };
+            let Some(parent_name) = spec.parent_name.as_deref().and_then(clean_str) else {
+                continue;
+            };
+            let (Some(location_id), Some(parent_id)) = (
+                location_ids.get(name).copied(),
+                location_ids.get(parent_name).copied(),
+            ) else {
+                continue;
+            };
+            self.update_location_parent(location_id, parent_id).await?;
+        }
+
+        Ok(stage_result(
+            CreationStage::Locations,
+            "succeeded",
+            format!("写入 {} 个地点", records.len()),
+            records,
+        ))
+    }
+
+    async fn persist_items(
+        &self,
+        novel_id: i32,
+        items: &[ItemSpec],
+    ) -> AppResult<AgentStageResult> {
+        let mut records = Vec::new();
+        let character_ids = self.load_name_id_map("characters", novel_id).await?;
+        let force_ids = self.load_name_id_map("forces", novel_id).await?;
+        let location_ids = self.load_name_id_map("locations", novel_id).await?;
+
+        for spec in items {
+            let Some(name) = clean_opt(spec.name.as_deref()) else {
+                continue;
+            };
+            let owner_character_id = spec
+                .owner_character_name
+                .as_deref()
+                .and_then(clean_str)
+                .and_then(|name| character_ids.get(name).copied());
+            let owner_force_id = spec
+                .owner_force_name
+                .as_deref()
+                .and_then(clean_str)
+                .and_then(|name| force_ids.get(name).copied());
+            let location_id = spec
+                .location_name
+                .as_deref()
+                .and_then(clean_str)
+                .and_then(|name| location_ids.get(name).copied());
+            let (item, action) = self
+                .upsert_item(
+                    novel_id,
+                    spec,
+                    name,
+                    owner_character_id,
+                    owner_force_id,
+                    location_id,
+                    None,
+                )
+                .await?;
+            records.push(record("item", item.id, Some(item.name), action));
+        }
+
+        Ok(stage_result(
+            CreationStage::Items,
+            "succeeded",
+            format!("写入 {} 个物品", records.len()),
+            records,
+        ))
+    }
+
+    async fn persist_outlines(
+        &self,
+        novel_id: i32,
+        outlines: &[OutlineSpec],
+    ) -> AppResult<AgentStageResult> {
+        let mut records = Vec::new();
+        for spec in outlines {
+            if spec.chapter_index < 1 {
+                continue;
+            }
+            let (outline, action) = self.upsert_outline(novel_id, spec).await?;
+            records.push(record("outline", outline.id, outline.title.clone(), action));
+        }
+        Ok(stage_result(
+            CreationStage::Outline,
+            "succeeded",
+            format!("写入 {} 条章节纲", records.len()),
+            records,
+        ))
+    }
+
+    async fn persist_plot_points(
+        &self,
+        novel_id: i32,
+        plot_points: &[PlotPointSpec],
+    ) -> AppResult<AgentStageResult> {
+        let mut records = Vec::new();
+        let outline_ids = self.load_outline_id_map(novel_id).await?;
+        let character_ids = self.load_name_id_map("characters", novel_id).await?;
+        for spec in plot_points {
+            let Some(title) = clean_opt(spec.title.as_deref()) else {
+                continue;
+            };
+            let outline_id = spec
+                .chapter_index
+                .and_then(|index| outline_ids.get(&index).copied());
+            let related_character_id = spec
+                .related_character_name
+                .as_deref()
+                .and_then(clean_str)
+                .and_then(|name| character_ids.get(name).copied());
+            let (plot_point, action) = self
+                .upsert_plot_point(novel_id, spec, title, outline_id, related_character_id)
+                .await?;
+            records.push(record(
+                "plot_point",
+                plot_point.id,
+                Some(plot_point.title),
+                action,
+            ));
+        }
+        Ok(stage_result(
+            CreationStage::PlotPoints,
+            "succeeded",
+            format!("写入 {} 个剧情点", records.len()),
+            records,
+        ))
+    }
+
+    async fn persist_foreshadowings(
+        &self,
+        novel_id: i32,
+        foreshadowings: &[ForeshadowingSpec],
+    ) -> AppResult<AgentStageResult> {
+        let mut records = Vec::new();
+        let outline_ids = self.load_outline_id_map(novel_id).await?;
+        let character_ids = self.load_name_id_map("characters", novel_id).await?;
+        let item_ids = self.load_name_id_map("items", novel_id).await?;
+        for spec in foreshadowings {
+            let Some(title) = clean_opt(spec.title.as_deref()) else {
+                continue;
+            };
+            let Some(content) = clean_opt(spec.content.as_deref()) else {
+                continue;
+            };
+            let source_outline_id = spec
+                .source_chapter_index
+                .and_then(|index| outline_ids.get(&index).copied());
+            let payoff_outline_id = spec
+                .payoff_chapter_index
+                .and_then(|index| outline_ids.get(&index).copied());
+            let related_character_id = spec
+                .related_character_name
+                .as_deref()
+                .and_then(clean_str)
+                .and_then(|name| character_ids.get(name).copied());
+            let related_item_id = spec
+                .related_item_name
+                .as_deref()
+                .and_then(clean_str)
+                .and_then(|name| item_ids.get(name).copied());
+            let (foreshadowing, action) = self
+                .upsert_foreshadowing(
+                    novel_id,
+                    spec,
+                    title,
+                    content,
+                    source_outline_id,
+                    payoff_outline_id,
+                    related_character_id,
+                    related_item_id,
+                )
+                .await?;
+            records.push(record(
+                "foreshadowing",
+                foreshadowing.id,
+                Some(foreshadowing.title),
+                action,
+            ));
+        }
+        Ok(stage_result(
+            CreationStage::Foreshadowings,
+            "succeeded",
+            format!("写入 {} 条伏笔", records.len()),
+            records,
+        ))
+    }
+
+    async fn upsert_world_setting(
+        &self,
+        novel_id: i32,
+        category: &str,
+        name: &str,
+        content: Option<&str>,
+    ) -> AppResult<(WorldSetting, &'static str)> {
+        if let Some(existing) = sqlx::query_as::<_, WorldSetting>(
+            "SELECT * FROM world_settings WHERE novel_id = $1 AND category = $2 AND name = $3",
+        )
+        .bind(novel_id)
+        .bind(category)
+        .bind(name)
+        .fetch_optional(&self.db)
+        .await?
+        {
+            let updated = sqlx::query_as::<_, WorldSetting>(
+                "UPDATE world_settings SET content = COALESCE($2, content) WHERE id = $1 RETURNING *",
+            )
+            .bind(existing.id)
+            .bind(content)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((updated, "updated"))
+        } else {
+            let created = sqlx::query_as::<_, WorldSetting>(
+                "INSERT INTO world_settings (novel_id, category, name, content) VALUES ($1, $2, $3, $4) RETURNING *",
+            )
+            .bind(novel_id)
+            .bind(category)
+            .bind(name)
+            .bind(content)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((created, "created"))
+        }
+    }
+
+    async fn upsert_force(
+        &self,
+        novel_id: i32,
+        name: &str,
+        description: Option<&str>,
+        ideology: Option<&str>,
+        attitude: Option<&str>,
+        position: Option<&str>,
+        leader_character_id: Option<i32>,
+    ) -> AppResult<(Force, &'static str)> {
+        if let Some(existing) = self.find_force_by_name(novel_id, name).await? {
+            let updated = sqlx::query_as::<_, Force>(
+                r#"UPDATE forces SET
+                    description = COALESCE($2, description),
+                    ideology = COALESCE($3, ideology),
+                    attitude = COALESCE($4, attitude),
+                    position = COALESCE($5, position),
+                    leader_character_id = COALESCE($6, leader_character_id)
+                   WHERE id = $1 RETURNING *"#,
+            )
+            .bind(existing.id)
+            .bind(description)
+            .bind(ideology)
+            .bind(attitude)
+            .bind(position)
+            .bind(leader_character_id)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((updated, "updated"))
+        } else {
+            let created = sqlx::query_as::<_, Force>(
+                r#"INSERT INTO forces (novel_id, name, description, ideology, attitude, position, leader_character_id)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#,
+            )
+            .bind(novel_id)
+            .bind(name)
+            .bind(description)
+            .bind(ideology)
+            .bind(attitude)
+            .bind(position)
+            .bind(leader_character_id)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((created, "created"))
+        }
+    }
+
+    async fn upsert_character(
+        &self,
+        novel_id: i32,
+        spec: &CharacterSpec,
+        name: &str,
+        force_id: Option<i32>,
+    ) -> AppResult<(Character, &'static str)> {
+        if let Some(existing) = self.find_character_by_name(novel_id, name).await? {
+            let updated = sqlx::query_as::<_, Character>(
+                r#"UPDATE characters SET
+                    gender = COALESCE($2, gender),
+                    age = COALESCE($3, age),
+                    identity = COALESCE($4, identity),
+                    nickname = COALESCE($5, nickname),
+                    personality = COALESCE($6, personality),
+                    appearance = COALESCE($7, appearance),
+                    background = COALESCE($8, background),
+                    goal = COALESCE($9, goal),
+                    secret = COALESCE($10, secret),
+                    ability = COALESCE($11, ability),
+                    level = COALESCE($12, level),
+                    force_id = COALESCE($13, force_id),
+                    attitude_to_protagonist = COALESCE($14, attitude_to_protagonist),
+                    position = COALESCE($15, position),
+                    is_protagonist = COALESCE($16, is_protagonist),
+                    is_important = COALESCE($17, is_important)
+                   WHERE id = $1 RETURNING *"#,
+            )
+            .bind(existing.id)
+            .bind(spec.gender.as_deref())
+            .bind(spec.age)
+            .bind(spec.identity.as_deref())
+            .bind(spec.nickname.as_deref())
+            .bind(spec.personality.as_deref())
+            .bind(spec.appearance.as_deref())
+            .bind(spec.background.as_deref())
+            .bind(spec.goal.as_deref())
+            .bind(spec.secret.as_deref())
+            .bind(spec.ability.as_deref())
+            .bind(spec.level.as_deref())
+            .bind(force_id)
+            .bind(spec.attitude_to_protagonist.as_deref())
+            .bind(spec.position.as_deref())
+            .bind(spec.is_protagonist)
+            .bind(spec.is_important)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((updated, "updated"))
+        } else {
+            let created = sqlx::query_as::<_, Character>(
+                r#"INSERT INTO characters
+                   (novel_id, name, gender, age, identity, nickname, personality, appearance, background,
+                    goal, secret, ability, level, force_id, attitude_to_protagonist, position,
+                    is_protagonist, is_important)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                           COALESCE($17, FALSE), COALESCE($18, FALSE))
+                   RETURNING *"#,
+            )
+            .bind(novel_id)
+            .bind(name)
+            .bind(spec.gender.as_deref())
+            .bind(spec.age)
+            .bind(spec.identity.as_deref())
+            .bind(spec.nickname.as_deref())
+            .bind(spec.personality.as_deref())
+            .bind(spec.appearance.as_deref())
+            .bind(spec.background.as_deref())
+            .bind(spec.goal.as_deref())
+            .bind(spec.secret.as_deref())
+            .bind(spec.ability.as_deref())
+            .bind(spec.level.as_deref())
+            .bind(force_id)
+            .bind(spec.attitude_to_protagonist.as_deref())
+            .bind(spec.position.as_deref())
+            .bind(spec.is_protagonist)
+            .bind(spec.is_important)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((created, "created"))
+        }
+    }
+
+    async fn upsert_relationship(
+        &self,
+        novel_id: i32,
+        character_id: i32,
+        related_character_id: i32,
+        relation_type: Option<&str>,
+        description: Option<&str>,
+        intimacy: i32,
+    ) -> AppResult<(CharacterRelationship, &'static str)> {
+        if let Some(existing) = sqlx::query_as::<_, CharacterRelationship>(
+            r#"SELECT * FROM character_relationships
+               WHERE novel_id = $1 AND character_id = $2 AND related_character_id = $3
+                 AND COALESCE(relation_type, '') = COALESCE($4, '')
+               LIMIT 1"#,
+        )
+        .bind(novel_id)
+        .bind(character_id)
+        .bind(related_character_id)
+        .bind(relation_type)
+        .fetch_optional(&self.db)
+        .await?
+        {
+            let updated = sqlx::query_as::<_, CharacterRelationship>(
+                r#"UPDATE character_relationships SET
+                    description = COALESCE($2, description),
+                    intimacy = COALESCE($3, intimacy)
+                   WHERE id = $1 RETURNING *"#,
+            )
+            .bind(existing.id)
+            .bind(description)
+            .bind(intimacy)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((updated, "updated"))
+        } else {
+            let created = sqlx::query_as::<_, CharacterRelationship>(
+                r#"INSERT INTO character_relationships
+                   (novel_id, character_id, related_character_id, relation_type, description, intimacy)
+                   VALUES ($1, $2, $3, $4, $5, $6) RETURNING *"#,
+            )
+            .bind(novel_id)
+            .bind(character_id)
+            .bind(related_character_id)
+            .bind(relation_type)
+            .bind(description)
+            .bind(intimacy)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((created, "created"))
+        }
+    }
+
+    async fn upsert_location(
+        &self,
+        novel_id: i32,
+        name: &str,
+        parent_location_id: Option<i32>,
+        description: Option<&str>,
+        faction_id: Option<i32>,
+    ) -> AppResult<(Location, &'static str)> {
+        if let Some(existing) = self.find_location_by_name(novel_id, name).await? {
+            let updated = sqlx::query_as::<_, Location>(
+                r#"UPDATE locations SET
+                    parent_location_id = COALESCE($2, parent_location_id),
+                    description = COALESCE($3, description),
+                    faction_id = COALESCE($4, faction_id)
+                   WHERE id = $1 RETURNING *"#,
+            )
+            .bind(existing.id)
+            .bind(parent_location_id)
+            .bind(description)
+            .bind(faction_id)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((updated, "updated"))
+        } else {
+            let created = sqlx::query_as::<_, Location>(
+                r#"INSERT INTO locations (novel_id, name, parent_location_id, description, faction_id)
+                   VALUES ($1, $2, $3, $4, $5) RETURNING *"#,
+            )
+            .bind(novel_id)
+            .bind(name)
+            .bind(parent_location_id)
+            .bind(description)
+            .bind(faction_id)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((created, "created"))
+        }
+    }
+
+    async fn upsert_item(
+        &self,
+        novel_id: i32,
+        spec: &ItemSpec,
+        name: &str,
+        owner_character_id: Option<i32>,
+        owner_force_id: Option<i32>,
+        location_id: Option<i32>,
+        first_chapter_id: Option<i32>,
+    ) -> AppResult<(Item, &'static str)> {
+        if let Some(existing) = self.find_item_by_name(novel_id, name).await? {
+            let updated = sqlx::query_as::<_, Item>(
+                r#"UPDATE items SET
+                    category = COALESCE($2, category),
+                    rarity = COALESCE($3, rarity),
+                    description = COALESCE($4, description),
+                    origin = COALESCE($5, origin),
+                    ability = COALESCE($6, ability),
+                    usage_rule = COALESCE($7, usage_rule),
+                    side_effect = COALESCE($8, side_effect),
+                    current_owner_character_id = COALESCE($9, current_owner_character_id),
+                    current_owner_force_id = COALESCE($10, current_owner_force_id),
+                    current_location_id = COALESCE($11, current_location_id),
+                    status = COALESCE($12, status),
+                    level = COALESCE($13, level),
+                    is_plot_item = COALESCE($14, is_plot_item),
+                    first_appearance_chapter_id = COALESCE($15, first_appearance_chapter_id),
+                    notes = COALESCE($16, notes)
+                   WHERE id = $1 RETURNING *"#,
+            )
+            .bind(existing.id)
+            .bind(spec.category.as_deref())
+            .bind(spec.rarity.as_deref())
+            .bind(spec.description.as_deref())
+            .bind(spec.origin.as_deref())
+            .bind(spec.ability.as_deref())
+            .bind(spec.usage_rule.as_deref())
+            .bind(spec.side_effect.as_deref())
+            .bind(owner_character_id)
+            .bind(owner_force_id)
+            .bind(location_id)
+            .bind(spec.status.as_deref())
+            .bind(spec.level.as_deref())
+            .bind(spec.is_plot_item)
+            .bind(first_chapter_id)
+            .bind(spec.notes.as_deref())
+            .fetch_one(&self.db)
+            .await?;
+            Ok((updated, "updated"))
+        } else {
+            let created = sqlx::query_as::<_, Item>(
+                r#"INSERT INTO items
+                   (novel_id, name, category, rarity, description, origin, ability, usage_rule,
+                    side_effect, current_owner_character_id, current_owner_force_id,
+                    current_location_id, status, level, is_plot_item, first_appearance_chapter_id, notes)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                           COALESCE($13, 'idle'), $14, COALESCE($15, FALSE), $16, $17)
+                   RETURNING *"#,
+            )
+            .bind(novel_id)
+            .bind(name)
+            .bind(spec.category.as_deref())
+            .bind(spec.rarity.as_deref())
+            .bind(spec.description.as_deref())
+            .bind(spec.origin.as_deref())
+            .bind(spec.ability.as_deref())
+            .bind(spec.usage_rule.as_deref())
+            .bind(spec.side_effect.as_deref())
+            .bind(owner_character_id)
+            .bind(owner_force_id)
+            .bind(location_id)
+            .bind(spec.status.as_deref())
+            .bind(spec.level.as_deref())
+            .bind(spec.is_plot_item)
+            .bind(first_chapter_id)
+            .bind(spec.notes.as_deref())
+            .fetch_one(&self.db)
+            .await?;
+            Ok((created, "created"))
+        }
+    }
+
+    async fn upsert_outline(
+        &self,
+        novel_id: i32,
+        spec: &OutlineSpec,
+    ) -> AppResult<(Outline, &'static str)> {
+        let action = if self
+            .find_outline_by_index(novel_id, spec.chapter_index)
+            .await?
+            .is_some()
+        {
+            "updated"
+        } else {
+            "created"
+        };
+        let outline = sqlx::query_as::<_, Outline>(
+            r#"INSERT INTO outlines
+               (novel_id, chapter_index, title, summary, goal, conflict, turning_point, result, foreshadowing)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+               ON CONFLICT (novel_id, chapter_index) DO UPDATE SET
+                 title = COALESCE(EXCLUDED.title, outlines.title),
+                 summary = COALESCE(EXCLUDED.summary, outlines.summary),
+                 goal = COALESCE(EXCLUDED.goal, outlines.goal),
+                 conflict = COALESCE(EXCLUDED.conflict, outlines.conflict),
+                 turning_point = COALESCE(EXCLUDED.turning_point, outlines.turning_point),
+                 result = COALESCE(EXCLUDED.result, outlines.result),
+                 foreshadowing = COALESCE(EXCLUDED.foreshadowing, outlines.foreshadowing)
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(spec.chapter_index)
+        .bind(spec.title.as_deref())
+        .bind(spec.summary.as_deref())
+        .bind(spec.goal.as_deref())
+        .bind(spec.conflict.as_deref())
+        .bind(spec.turning_point.as_deref())
+        .bind(spec.result.as_deref())
+        .bind(spec.foreshadowing.as_deref())
+        .fetch_one(&self.db)
+        .await?;
+        Ok((outline, action))
+    }
+
+    async fn upsert_plot_point(
+        &self,
+        novel_id: i32,
+        spec: &PlotPointSpec,
+        title: &str,
+        outline_id: Option<i32>,
+        related_character_id: Option<i32>,
+    ) -> AppResult<(PlotPoint, &'static str)> {
+        if let Some(existing) = self.find_plot_point_by_title(novel_id, title).await? {
+            let updated = sqlx::query_as::<_, PlotPoint>(
+                r#"UPDATE plot_points SET
+                    outline_id = COALESCE($2, outline_id),
+                    type = COALESCE($3, type),
+                    content = COALESCE($4, content),
+                    status = COALESCE($5, status),
+                    related_character_id = COALESCE($6, related_character_id)
+                   WHERE id = $1 RETURNING *"#,
+            )
+            .bind(existing.id)
+            .bind(outline_id)
+            .bind(spec.r#type.as_deref())
+            .bind(spec.content.as_deref())
+            .bind(spec.status.as_deref())
+            .bind(related_character_id)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((updated, "updated"))
+        } else {
+            let created = sqlx::query_as::<_, PlotPoint>(
+                r#"INSERT INTO plot_points
+                   (novel_id, outline_id, title, type, content, status, related_character_id)
+                   VALUES ($1, $2, $3, $4, $5, COALESCE($6, 'planned'), $7)
+                   RETURNING *"#,
+            )
+            .bind(novel_id)
+            .bind(outline_id)
+            .bind(title)
+            .bind(spec.r#type.as_deref())
+            .bind(spec.content.as_deref())
+            .bind(spec.status.as_deref())
+            .bind(related_character_id)
+            .fetch_one(&self.db)
+            .await?;
+            Ok((created, "created"))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn upsert_foreshadowing(
+        &self,
+        novel_id: i32,
+        spec: &ForeshadowingSpec,
+        title: &str,
+        content: &str,
+        source_outline_id: Option<i32>,
+        payoff_outline_id: Option<i32>,
+        related_character_id: Option<i32>,
+        related_item_id: Option<i32>,
+    ) -> AppResult<(Foreshadowing, &'static str)> {
+        if let Some(existing) = self.find_foreshadowing_by_title(novel_id, title).await? {
+            let updated = sqlx::query_as::<_, Foreshadowing>(
+                r#"UPDATE foreshadowings SET
+                    content = COALESCE($2, content),
+                    category = COALESCE($3, category),
+                    importance = COALESCE($4, importance),
+                    source_outline_id = COALESCE($5, source_outline_id),
+                    expected_payoff = COALESCE($6, expected_payoff),
+                    payoff_outline_id = COALESCE($7, payoff_outline_id),
+                    status = COALESCE($8, status),
+                    related_character_id = COALESCE($9, related_character_id),
+                    related_item_id = COALESCE($10, related_item_id),
+                    notes = COALESCE($11, notes)
+                   WHERE id = $1 RETURNING *"#,
+            )
+            .bind(existing.id)
+            .bind(content)
+            .bind(spec.category.as_deref())
+            .bind(spec.importance.as_deref())
+            .bind(source_outline_id)
+            .bind(spec.expected_payoff.as_deref())
+            .bind(payoff_outline_id)
+            .bind(spec.status.as_deref())
+            .bind(related_character_id)
+            .bind(related_item_id)
+            .bind(spec.notes.as_deref())
+            .fetch_one(&self.db)
+            .await?;
+            Ok((updated, "updated"))
+        } else {
+            let created = sqlx::query_as::<_, Foreshadowing>(
+                r#"INSERT INTO foreshadowings
+                   (novel_id, title, content, category, importance, source_outline_id,
+                    expected_payoff, payoff_outline_id, status, related_character_id, related_item_id, notes)
+                   VALUES ($1, $2, $3, $4, COALESCE($5, 'medium'), $6, $7, $8,
+                           COALESCE($9, 'planted'), $10, $11, $12)
+                   RETURNING *"#,
+            )
+            .bind(novel_id)
+            .bind(title)
+            .bind(content)
+            .bind(spec.category.as_deref())
+            .bind(spec.importance.as_deref())
+            .bind(source_outline_id)
+            .bind(spec.expected_payoff.as_deref())
+            .bind(payoff_outline_id)
+            .bind(spec.status.as_deref())
+            .bind(related_character_id)
+            .bind(related_item_id)
+            .bind(spec.notes.as_deref())
+            .fetch_one(&self.db)
+            .await?;
+            Ok((created, "created"))
+        }
+    }
+
+    async fn upsert_chapter(
+        &self,
+        novel_id: i32,
+        chapter_index: i32,
+        outline_id: Option<i32>,
+        title: Option<&str>,
+        summary: Option<&str>,
+        main_text: Option<&str>,
+        status: &str,
+    ) -> AppResult<Chapter> {
+        let word_count = main_text
+            .map(|text| text.chars().count() as i32)
+            .unwrap_or(0);
+        sqlx::query_as::<_, Chapter>(
+            r#"INSERT INTO chapters
+               (novel_id, chapter_index, outline_id, title, summary, main_text, word_count, status)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               ON CONFLICT (novel_id, chapter_index) DO UPDATE SET
+                 outline_id = COALESCE(EXCLUDED.outline_id, chapters.outline_id),
+                 title = COALESCE(EXCLUDED.title, chapters.title),
+                 summary = COALESCE(EXCLUDED.summary, chapters.summary),
+                 main_text = COALESCE(EXCLUDED.main_text, chapters.main_text),
+                 word_count = CASE WHEN EXCLUDED.main_text IS NULL THEN chapters.word_count ELSE EXCLUDED.word_count END,
+                 status = EXCLUDED.status,
+                 version = chapters.version + 1
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(chapter_index)
+        .bind(outline_id)
+        .bind(title)
+        .bind(summary)
+        .bind(main_text)
+        .bind(word_count)
+        .bind(status)
+        .fetch_one(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn insert_chapter_version(
+        &self,
+        chapter: &Chapter,
+        main_text: &str,
+        summary: Option<&str>,
+    ) -> AppResult<()> {
+        sqlx::query(
+            r#"INSERT INTO chapter_versions
+               (chapter_id, version, main_text, summary, change_note, model_name, prompt)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
+               ON CONFLICT (chapter_id, version) DO NOTHING"#,
+        )
+        .bind(chapter.id)
+        .bind(chapter.version)
+        .bind(main_text)
+        .bind(summary)
+        .bind("agent chapter draft")
+        .bind(&self.model_name)
+        .bind("agent.creation.chapter_draft")
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    async fn find_force_by_name(&self, novel_id: i32, name: &str) -> AppResult<Option<Force>> {
+        sqlx::query_as::<_, Force>("SELECT * FROM forces WHERE novel_id = $1 AND name = $2")
+            .bind(novel_id)
+            .bind(name)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn find_character_by_name(
+        &self,
+        novel_id: i32,
+        name: &str,
+    ) -> AppResult<Option<Character>> {
+        sqlx::query_as::<_, Character>(
+            "SELECT * FROM characters WHERE novel_id = $1 AND name = $2 ORDER BY id LIMIT 1",
+        )
+        .bind(novel_id)
+        .bind(name)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn find_location_by_name(
+        &self,
+        novel_id: i32,
+        name: &str,
+    ) -> AppResult<Option<Location>> {
+        sqlx::query_as::<_, Location>(
+            "SELECT * FROM locations WHERE novel_id = $1 AND name = $2 ORDER BY id LIMIT 1",
+        )
+        .bind(novel_id)
+        .bind(name)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn find_item_by_name(&self, novel_id: i32, name: &str) -> AppResult<Option<Item>> {
+        sqlx::query_as::<_, Item>(
+            "SELECT * FROM items WHERE novel_id = $1 AND name = $2 ORDER BY id LIMIT 1",
+        )
+        .bind(novel_id)
+        .bind(name)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn find_outline_by_index(
+        &self,
+        novel_id: i32,
+        chapter_index: i32,
+    ) -> AppResult<Option<Outline>> {
+        sqlx::query_as::<_, Outline>(
+            "SELECT * FROM outlines WHERE novel_id = $1 AND chapter_index = $2",
+        )
+        .bind(novel_id)
+        .bind(chapter_index)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn find_chapter_by_index(
+        &self,
+        novel_id: i32,
+        chapter_index: i32,
+    ) -> AppResult<Option<Chapter>> {
+        sqlx::query_as::<_, Chapter>(
+            "SELECT * FROM chapters WHERE novel_id = $1 AND chapter_index = $2",
+        )
+        .bind(novel_id)
+        .bind(chapter_index)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn find_plot_point_by_title(
+        &self,
+        novel_id: i32,
+        title: &str,
+    ) -> AppResult<Option<PlotPoint>> {
+        sqlx::query_as::<_, PlotPoint>(
+            "SELECT * FROM plot_points WHERE novel_id = $1 AND title = $2 ORDER BY id LIMIT 1",
+        )
+        .bind(novel_id)
+        .bind(title)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn find_foreshadowing_by_title(
+        &self,
+        novel_id: i32,
+        title: &str,
+    ) -> AppResult<Option<Foreshadowing>> {
+        sqlx::query_as::<_, Foreshadowing>(
+            "SELECT * FROM foreshadowings WHERE novel_id = $1 AND title = $2 ORDER BY id LIMIT 1",
+        )
+        .bind(novel_id)
+        .bind(title)
+        .fetch_optional(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn set_novel_protagonist(&self, novel_id: i32, character_id: i32) -> AppResult<()> {
+        sqlx::query("UPDATE novels SET protagonist_id = $2 WHERE id = $1")
+            .bind(novel_id)
+            .bind(character_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    async fn update_force_leader(&self, force_id: i32, leader_id: i32) -> AppResult<()> {
+        sqlx::query("UPDATE forces SET leader_character_id = $2 WHERE id = $1")
+            .bind(force_id)
+            .bind(leader_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    async fn update_location_parent(&self, location_id: i32, parent_id: i32) -> AppResult<()> {
+        if location_id == parent_id {
+            return Ok(());
+        }
+        sqlx::query("UPDATE locations SET parent_location_id = $2 WHERE id = $1")
+            .bind(location_id)
+            .bind(parent_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    async fn load_name_id_map(
+        &self,
+        table: &'static str,
+        novel_id: i32,
+    ) -> AppResult<HashMap<String, i32>> {
+        let query = match table {
+            "forces" => "SELECT name, id FROM forces WHERE novel_id = $1",
+            "characters" => "SELECT name, id FROM characters WHERE novel_id = $1",
+            "locations" => "SELECT name, id FROM locations WHERE novel_id = $1",
+            "items" => "SELECT name, id FROM items WHERE novel_id = $1",
+            _ => return Ok(HashMap::new()),
+        };
+        let rows = sqlx::query_as::<_, (String, i32)>(query)
+            .bind(novel_id)
+            .fetch_all(&self.db)
+            .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    async fn load_outline_id_map(&self, novel_id: i32) -> AppResult<HashMap<i32, i32>> {
+        let rows = sqlx::query_as::<_, (i32, i32)>(
+            "SELECT chapter_index, id FROM outlines WHERE novel_id = $1",
+        )
+        .bind(novel_id)
+        .fetch_all(&self.db)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct GenerationLogRow {
+    id: i32,
+}
+
+#[derive(Debug)]
+struct StoryContext {
+    novel: Novel,
+    target_words_per_chapter: i32,
+    writing_config: Option<WritingConfig>,
+    blueprint: Option<String>,
+    world_settings: Vec<String>,
+    forces: Vec<String>,
+    characters: Vec<String>,
+    locations: Vec<String>,
+    items: Vec<String>,
+    outlines: Vec<String>,
+    plot_points: Vec<String>,
+    foreshadowings: Vec<String>,
+    previous_chapter: Option<String>,
+    current_outline_id: Option<i32>,
+    current_outline: Option<Outline>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct CreationPackage {
+    #[serde(default)]
+    novel: Option<NovelSpec>,
+    #[serde(default)]
+    world_settings: Vec<WorldSettingSpec>,
+    #[serde(default)]
+    forces: Vec<ForceSpec>,
+    #[serde(default)]
+    characters: Vec<CharacterSpec>,
+    #[serde(default)]
+    relationships: Vec<RelationshipSpec>,
+    #[serde(default)]
+    locations: Vec<LocationSpec>,
+    #[serde(default)]
+    items: Vec<ItemSpec>,
+    #[serde(default)]
+    outlines: Vec<OutlineSpec>,
+    #[serde(default)]
+    plot_points: Vec<PlotPointSpec>,
+    #[serde(default)]
+    foreshadowings: Vec<ForeshadowingSpec>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct NovelSpec {
+    name: Option<String>,
+    description: Option<String>,
+    genre: Option<String>,
+    topic: Option<String>,
+    worldview: Option<String>,
+    outline: Option<String>,
+    total_chapters: Option<i32>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WorldSettingSpec {
+    category: Option<String>,
+    name: Option<String>,
+    content: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ForceSpec {
+    name: Option<String>,
+    description: Option<String>,
+    ideology: Option<String>,
+    attitude: Option<String>,
+    position: Option<String>,
+    leader_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct CharacterSpec {
+    name: Option<String>,
+    gender: Option<String>,
+    age: Option<i32>,
+    identity: Option<String>,
+    nickname: Option<String>,
+    personality: Option<String>,
+    appearance: Option<String>,
+    background: Option<String>,
+    goal: Option<String>,
+    secret: Option<String>,
+    ability: Option<String>,
+    level: Option<String>,
+    force_name: Option<String>,
+    attitude_to_protagonist: Option<String>,
+    position: Option<String>,
+    is_protagonist: Option<bool>,
+    is_important: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RelationshipSpec {
+    character_name: Option<String>,
+    related_character_name: Option<String>,
+    relation_type: Option<String>,
+    description: Option<String>,
+    intimacy: Option<i32>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct LocationSpec {
+    name: Option<String>,
+    parent_name: Option<String>,
+    description: Option<String>,
+    faction_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ItemSpec {
+    name: Option<String>,
+    category: Option<String>,
+    rarity: Option<String>,
+    description: Option<String>,
+    origin: Option<String>,
+    ability: Option<String>,
+    usage_rule: Option<String>,
+    side_effect: Option<String>,
+    owner_character_name: Option<String>,
+    owner_force_name: Option<String>,
+    location_name: Option<String>,
+    status: Option<String>,
+    level: Option<String>,
+    is_plot_item: Option<bool>,
+    notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct OutlineSpec {
+    chapter_index: i32,
+    title: Option<String>,
+    summary: Option<String>,
+    goal: Option<String>,
+    conflict: Option<String>,
+    turning_point: Option<String>,
+    result: Option<String>,
+    foreshadowing: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PlotPointSpec {
+    title: Option<String>,
+    #[serde(rename = "type")]
+    r#type: Option<String>,
+    content: Option<String>,
+    status: Option<String>,
+    chapter_index: Option<i32>,
+    related_character_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ForeshadowingSpec {
+    title: Option<String>,
+    content: Option<String>,
+    category: Option<String>,
+    importance: Option<String>,
+    source_chapter_index: Option<i32>,
+    expected_payoff: Option<String>,
+    payoff_chapter_index: Option<i32>,
+    status: Option<String>,
+    related_character_name: Option<String>,
+    related_item_name: Option<String>,
+    notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChapterDraftSpec {
+    title: Option<String>,
+    summary: Option<String>,
+    main_text: String,
+}
+
+fn normalize_stages(stages: Option<Vec<CreationStage>>) -> AppResult<Vec<CreationStage>> {
+    let stages = stages.unwrap_or_else(default_bootstrap_stages);
+    if stages.is_empty() {
+        return Err(AppError::bad_request("至少需要选择一个创作阶段"));
+    }
+    Ok(stages)
+}
+
+fn normalize_chapter_count(requested: Option<i32>, novel_total: i32) -> i32 {
+    requested.unwrap_or(novel_total).clamp(1, 200)
+}
+
+fn clean_opt(value: Option<&str>) -> Option<&str> {
+    value.and_then(clean_str)
+}
+
+fn clean_str(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.is_empty() { None } else { Some(value) }
+}
+
+fn record(kind: &str, id: i32, name: Option<String>, action: &str) -> AgentRecord {
+    AgentRecord {
+        kind: kind.to_string(),
+        id,
+        name,
+        action: action.to_string(),
+    }
+}
+
+fn stage_result(
+    stage: CreationStage,
+    status: impl Into<String>,
+    summary: impl Into<String>,
+    records: Vec<AgentRecord>,
+) -> AgentStageResult {
+    AgentStageResult {
+        stage,
+        status: status.into(),
+        summary: summary.into(),
+        records,
+    }
+}
+
+fn build_bootstrap_prompt(
+    context: &StoryContext,
+    stages: &[CreationStage],
+    chapter_count: i32,
+    extra_instructions: Option<String>,
+) -> String {
+    let stage_names = stages
+        .iter()
+        .map(|stage| stage.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r#"请基于当前小说资料生成 AI 小说创作包。
+
+目标阶段：{stage_names}
+目标章节数：{chapter_count}
+额外要求：{extra}
+
+当前小说：
+- 名称：{name}
+- 简介：{description}
+- 题材：{genre}
+- 主题：{topic}
+- 世界观：{worldview}
+- 总纲：{outline}
+- 写作配置：{writing_config}
+- 蓝图：{blueprint}
+
+已有设定：
+{world_settings}
+
+已有势力：
+{forces}
+
+已有角色：
+{characters}
+
+已有地点：
+{locations}
+
+已有物品：
+{items}
+
+已有章节纲：
+{outlines}
+
+请只返回 JSON，结构必须完全符合：
+{{
+  "novel": {{
+    "name": "书名",
+    "description": "作品简介",
+    "genre": "题材",
+    "topic": "主题",
+    "worldview": "世界观概述",
+    "outline": "全书总纲",
+    "total_chapters": 章节数
+  }},
+  "world_settings": [
+    {{"category": "体系/历史/地理/规则/文化", "name": "设定名", "content": "设定内容"}}
+  ],
+  "forces": [
+    {{"name": "势力名", "description": "描述", "ideology": "理念", "attitude": "对主角态度", "position": "定位", "leader_name": "首领角色名"}}
+  ],
+  "characters": [
+    {{"name": "角色名", "gender": "性别", "age": 18, "identity": "身份", "nickname": "别名", "personality": "性格", "appearance": "外貌", "background": "背景", "goal": "目标", "secret": "秘密", "ability": "能力", "level": "等级", "force_name": "势力名", "attitude_to_protagonist": "态度", "position": "主角/反派/配角", "is_protagonist": false, "is_important": true}}
+  ],
+  "relationships": [
+    {{"character_name": "角色A", "related_character_name": "角色B", "relation_type": "关系", "description": "关系描述", "intimacy": 0}}
+  ],
+  "locations": [
+    {{"name": "地点名", "parent_name": "上级地点名", "description": "地点描述", "faction_name": "归属势力名"}}
+  ],
+  "items": [
+    {{"name": "物品名", "category": "类别", "rarity": "稀有度", "description": "描述", "origin": "来源", "ability": "功能", "usage_rule": "规则", "side_effect": "副作用", "owner_character_name": "持有角色名", "owner_force_name": "所属势力名", "location_name": "所在地点名", "status": "idle", "level": "等级", "is_plot_item": true, "notes": "备注"}}
+  ],
+  "outlines": [
+    {{"chapter_index": 1, "title": "章节标题", "summary": "章节大纲", "goal": "目标", "conflict": "冲突", "turning_point": "转折", "result": "结果", "foreshadowing": "伏笔摘要"}}
+  ],
+  "plot_points": [
+    {{"title": "剧情点", "type": "主线/支线/反转/高潮", "content": "内容", "status": "planned", "chapter_index": 1, "related_character_name": "相关角色"}}
+  ],
+  "foreshadowings": [
+    {{"title": "伏笔", "content": "投放内容", "category": "类别", "importance": "medium", "source_chapter_index": 1, "expected_payoff": "预期回收", "payoff_chapter_index": 10, "status": "planted", "related_character_name": "相关角色", "related_item_name": "相关物品", "notes": "备注"}}
+  ]
+}}
+
+生成规则：
+- 若目标阶段未包含某类数据，该数组可以为空。
+- 人名、势力名、地点名、物品名必须前后一致，引用必须使用同名。
+- 章节纲必须覆盖第 1 章到第 {chapter_count} 章。
+- 内容要可直接入库，不要使用占位符。"#,
+        extra = extra_instructions
+            .as_deref()
+            .and_then(clean_str)
+            .unwrap_or("无"),
+        name = context.novel.name,
+        description = context.novel.description.as_deref().unwrap_or("未设定"),
+        genre = context.novel.genre.as_deref().unwrap_or("未设定"),
+        topic = context.novel.topic.as_deref().unwrap_or("未设定"),
+        worldview = context.novel.worldview.as_deref().unwrap_or("未设定"),
+        outline = context.novel.outline.as_deref().unwrap_or("未设定"),
+        writing_config = format_writing_config(context.writing_config.as_ref()),
+        blueprint = context.blueprint.as_deref().unwrap_or("未生成"),
+        world_settings = join_lines(&context.world_settings),
+        forces = join_lines(&context.forces),
+        characters = join_lines(&context.characters),
+        locations = join_lines(&context.locations),
+        items = join_lines(&context.items),
+        outlines = join_lines(&context.outlines),
+    )
+}
+
+fn build_chapter_prompt(
+    context: &StoryContext,
+    chapter_index: i32,
+    target_words: i32,
+    extra_instructions: Option<String>,
+) -> String {
+    let outline = context.current_outline.as_ref();
+    format!(
+        r#"请生成第 {chapter_index} 章正文。
+
+目标字数：约 {target_words} 字
+额外要求：{extra}
+
+小说资料：
+- 名称：{name}
+- 题材：{genre}
+- 主题：{topic}
+- 世界观：{worldview}
+- 总纲：{novel_outline}
+- 写作配置：{writing_config}
+- 蓝图：{blueprint}
+
+当前章节纲：
+- 标题：{chapter_title}
+- 大纲：{chapter_summary}
+- 目标：{chapter_goal}
+- 冲突：{chapter_conflict}
+- 转折：{chapter_turning_point}
+- 结果：{chapter_result}
+- 伏笔：{chapter_foreshadowing}
+
+上一章摘要：
+{previous_chapter}
+
+人物：
+{characters}
+
+设定：
+{world_settings}
+
+地点：
+{locations}
+
+物品：
+{items}
+
+剧情点：
+{plot_points}
+
+伏笔计划：
+{foreshadowings}
+
+请只返回 JSON：
+{{
+  "title": "章节标题",
+  "summary": "本章摘要",
+  "main_text": "完整章节正文"
+}}
+
+要求：
+- 正文必须自然承接前文和章节纲。
+- 保持人物目标、能力限制、物品状态和伏笔一致。
+- 不要输出章节之外的解释。"#,
+        extra = extra_instructions
+            .as_deref()
+            .and_then(clean_str)
+            .unwrap_or("无"),
+        name = context.novel.name,
+        genre = context.novel.genre.as_deref().unwrap_or("未设定"),
+        topic = context.novel.topic.as_deref().unwrap_or("未设定"),
+        worldview = context.novel.worldview.as_deref().unwrap_or("未设定"),
+        novel_outline = context.novel.outline.as_deref().unwrap_or("未设定"),
+        writing_config = format_writing_config(context.writing_config.as_ref()),
+        blueprint = context.blueprint.as_deref().unwrap_or("未生成"),
+        chapter_title = outline
+            .and_then(|value| value.title.as_deref())
+            .unwrap_or("未设定"),
+        chapter_summary = outline
+            .and_then(|value| value.summary.as_deref())
+            .unwrap_or("未设定"),
+        chapter_goal = outline
+            .and_then(|value| value.goal.as_deref())
+            .unwrap_or("未设定"),
+        chapter_conflict = outline
+            .and_then(|value| value.conflict.as_deref())
+            .unwrap_or("未设定"),
+        chapter_turning_point = outline
+            .and_then(|value| value.turning_point.as_deref())
+            .unwrap_or("未设定"),
+        chapter_result = outline
+            .and_then(|value| value.result.as_deref())
+            .unwrap_or("未设定"),
+        chapter_foreshadowing = outline
+            .and_then(|value| value.foreshadowing.as_deref())
+            .unwrap_or("未设定"),
+        previous_chapter = context.previous_chapter.as_deref().unwrap_or("无"),
+        characters = join_lines(&context.characters),
+        world_settings = join_lines(&context.world_settings),
+        locations = join_lines(&context.locations),
+        items = join_lines(&context.items),
+        plot_points = join_lines(&context.plot_points),
+        foreshadowings = join_lines(&context.foreshadowings),
+    )
+}
+
+fn format_writing_config(config: Option<&WritingConfig>) -> String {
+    match config {
+        Some(config) => format!(
+            "language={}, style={}, tense={}, perspective={}, target_words={}",
+            config.language,
+            config.style.as_deref().unwrap_or("未设定"),
+            config.tense.as_deref().unwrap_or("未设定"),
+            config.perspective.as_deref().unwrap_or("未设定"),
+            config.target_words_per_chapter
+        ),
+        None => "未设定".to_string(),
+    }
+}
+
+fn join_lines(lines: &[String]) -> String {
+    if lines.is_empty() {
+        "无".to_string()
+    } else {
+        lines.join("\n")
+    }
+}
+
+fn parse_json_response<T: DeserializeOwned>(response: &str) -> AppResult<T> {
+    let json = extract_json_candidate(response)
+        .ok_or_else(|| AppError::internal("AI 响应中没有 JSON 对象"))?;
+    serde_json::from_str(json)
+        .map_err(|err| AppError::internal(format!("JSON 反序列化失败: {err}")))
+}
+
+fn extract_json_candidate(response: &str) -> Option<&str> {
+    let trimmed = response.trim();
+    if let Some(start) = trimmed.find("```json") {
+        let content_start = start + "```json".len();
+        let rest = &trimmed[content_start..];
+        let end = rest.find("```").unwrap_or(rest.len());
+        return Some(rest[..end].trim());
+    }
+    if let Some(start) = trimmed.find("```") {
+        let content_start = start + "```".len();
+        let rest = &trimmed[content_start..];
+        let end = rest.find("```").unwrap_or(rest.len());
+        return Some(rest[..end].trim());
+    }
+    let object_start = trimmed.find('{');
+    let array_start = trimmed.find('[');
+    let start = match (object_start, array_start) {
+        (Some(obj), Some(arr)) => obj.min(arr),
+        (Some(obj), None) => obj,
+        (None, Some(arr)) => arr,
+        (None, None) => return None,
+    };
+    let end = trimmed.rfind('}').or_else(|| trimmed.rfind(']'))?;
+    if end < start {
+        return None;
+    }
+    Some(trimmed[start..=end].trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_plain_json_object() {
+        assert_eq!(
+            extract_json_candidate("prefix {\"ok\": true} suffix"),
+            Some("{\"ok\": true}")
+        );
+    }
+
+    #[test]
+    fn extracts_fenced_json() {
+        assert_eq!(
+            extract_json_candidate("```json\n{\"ok\":true}\n```"),
+            Some("{\"ok\":true}")
+        );
+    }
+}

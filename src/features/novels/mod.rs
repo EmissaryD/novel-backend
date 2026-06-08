@@ -10,7 +10,7 @@ use axum::{Router, routing::get};
 
 use crate::state::AppState;
 
-pub use model::Novel;
+pub use model::{Novel, WritingConfig};
 pub use repository::NovelRepository;
 pub use service::NovelService;
 

@@ -10,6 +10,7 @@ use axum::{Router, routing::get};
 
 use crate::state::AppState;
 
+pub use model::Outline;
 pub use repository::OutlineRepository;
 pub use service::OutlineService;
 

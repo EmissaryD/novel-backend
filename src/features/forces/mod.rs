@@ -10,6 +10,7 @@ use axum::{Router, routing::get};
 
 use crate::state::AppState;
 
+pub use model::Force;
 pub use repository::ForceRepository;
 pub use service::ForceService;
 

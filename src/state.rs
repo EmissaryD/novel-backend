@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use crate::{
     config::AppConfig,
     features::{
+        agents::CreationAgentService,
         auth::AuthService,
         blueprints::BlueprintService,
         chapters::ChapterService,
@@ -44,6 +45,7 @@ pub struct AppState {
     pub system: SystemService,
     pub blueprints: BlueprintService,
     pub tools: ToolService,
+    pub creation_agents: CreationAgentService,
 }
 
 impl AppState {
@@ -97,6 +99,8 @@ impl AppState {
 
         let blueprint_repo = crate::features::blueprints::BlueprintRepository::new(db.clone());
         let ai_service = AiService::new(&config.ai);
+        let creation_agents =
+            CreationAgentService::new(db.clone(), ai_service.clone(), config.ai.model.clone());
         let blueprints = BlueprintService::new(blueprint_repo, ai_service, tools.clone());
 
         Self {
@@ -117,6 +121,7 @@ impl AppState {
             system,
             blueprints,
             tools,
+            creation_agents,
         }
     }
 }

@@ -19,6 +19,7 @@
 | **Foreshadowings** | 伏笔管理，记录埋设与回收 |
 | **World Settings** | 世界观设定，分类管理各类设定 |
 | **Generation Logs** | AI 生成日志，记录每次生成内容 |
+| **Creation Agents** | AI 创作编排，串联蓝图、设定、人物、章节纲和正文生成 |
 
 
 ## 技术栈
@@ -133,6 +134,24 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 - `plot-points` - 剧情点
 - `foreshadowings` - 伏笔
 - `generation-logs` - 生成日志
+
+### AI 创作 Agent
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/v1/novels/{novel_id}/agents/creation/plan` | 获取创作流程、依赖和人工确认点 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/run` | 生成并落库作品定位、世界设定、人物势力、地点、物品、章节纲、剧情点、伏笔 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/draft` | 基于当前 story bible 和章节纲生成单章正文 |
+
+`run` 默认执行完整基础阶段，可通过 `stages` 限定：
+
+```json
+{
+  "chapter_count": 30,
+  "stages": ["novel", "world", "cast", "outline"],
+  "extra_instructions": "偏群像叙事，节奏紧凑"
+}
+```
 
 ### 分页参数
 

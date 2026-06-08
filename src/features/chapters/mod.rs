@@ -10,6 +10,7 @@ use axum::{Router, routing::get};
 
 use crate::state::AppState;
 
+pub use model::Chapter;
 pub use repository::ChapterRepository;
 pub use service::ChapterService;
 

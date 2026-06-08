@@ -13,6 +13,7 @@ use axum::{
 
 use crate::state::AppState;
 
+pub use model::{Character, CharacterRelationship};
 pub use repository::CharacterRepository;
 pub use service::CharacterService;
 
