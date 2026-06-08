@@ -142,6 +142,8 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | GET | `/api/v1/novels/{novel_id}/agents/creation/plan` | 获取创作流程、依赖和人工确认点 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/run` | 生成并落库作品定位、世界设定、人物势力、地点、物品、章节纲、剧情点、伏笔 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/draft` | 基于当前 story bible 和章节纲生成单章正文 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/state-update` | 从章节正文抽取事实变化并回写人物、物品、剧情点、伏笔 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/revise` | 审校并修订章节正文，写入章节版本 |
 
 `run` 默认执行完整基础阶段，可通过 `stages` 限定：
 

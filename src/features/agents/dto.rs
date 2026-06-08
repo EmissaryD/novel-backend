@@ -11,6 +11,9 @@ pub enum CreationStage {
     Outline,
     PlotPoints,
     Foreshadowings,
+    ChapterDraft,
+    ChapterState,
+    ChapterRevision,
 }
 
 impl CreationStage {
@@ -24,6 +27,9 @@ impl CreationStage {
             Self::Outline => "outline",
             Self::PlotPoints => "plot_points",
             Self::Foreshadowings => "foreshadowings",
+            Self::ChapterDraft => "chapter_draft",
+            Self::ChapterState => "chapter_state",
+            Self::ChapterRevision => "chapter_revision",
         }
     }
 
@@ -37,6 +43,9 @@ impl CreationStage {
             Self::Outline => "章节纲",
             Self::PlotPoints => "剧情点",
             Self::Foreshadowings => "伏笔规划",
+            Self::ChapterDraft => "章节正文",
+            Self::ChapterState => "章节状态回写",
+            Self::ChapterRevision => "章节修订",
         }
     }
 }
@@ -66,6 +75,18 @@ pub struct DraftChapterRequest {
     pub extra_instructions: Option<String>,
     pub target_words: Option<i32>,
     pub overwrite: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateChapterStateRequest {
+    pub extra_instructions: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReviseChapterRequest {
+    pub focus: Option<Vec<String>>,
+    pub extra_instructions: Option<String>,
+    pub target_words: Option<i32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -116,5 +137,27 @@ pub struct DraftChapterResponse {
     pub word_count: i32,
     pub status: String,
     pub version: i32,
+    pub generation_log_id: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChapterStateUpdateResponse {
+    pub novel_id: i32,
+    pub chapter_id: i32,
+    pub chapter_index: i32,
+    pub updates: Vec<AgentStageResult>,
+    pub generation_log_id: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReviseChapterResponse {
+    pub novel_id: i32,
+    pub chapter_id: i32,
+    pub chapter_index: i32,
+    pub title: Option<String>,
+    pub word_count: i32,
+    pub status: String,
+    pub version: i32,
+    pub change_note: Option<String>,
     pub generation_log_id: Option<i32>,
 }

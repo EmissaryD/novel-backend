@@ -878,3 +878,25 @@ Authorization: Bearer {{accessToken}}
   "overwrite": true,
   "extra_instructions": "开场要直接进入案件现场，不要慢热铺垫。"
 }
+
+### 从第 1 章正文回写人物/物品/剧情点/伏笔状态
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/chapters/1/state-update
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "extra_instructions": "只回写正文中明确发生的事实，不要补写推测。"
+}
+
+### 审校并修订第 1 章正文
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/chapters/1/revise
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "focus": ["连续性", "人物动机", "伏笔一致性", "节奏"],
+  "target_words": 3000,
+  "extra_instructions": "保留案件现场开场，但强化主角能力的感官描写。"
+}

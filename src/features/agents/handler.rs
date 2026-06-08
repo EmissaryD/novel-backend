@@ -11,7 +11,8 @@ use crate::{
 };
 
 use super::dto::{
-    CreationPlanResponse, CreationRunResponse, DraftChapterRequest, RunCreationRequest,
+    ChapterStateUpdateResponse, CreationPlanResponse, CreationRunResponse, DraftChapterRequest,
+    ReviseChapterRequest, ReviseChapterResponse, RunCreationRequest, UpdateChapterStateRequest,
 };
 
 pub async fn plan(
@@ -50,4 +51,30 @@ pub async fn draft_chapter(
         .draft_chapter(current_user.user_id, novel_id, chapter_index, payload)
         .await?;
     Ok(Json(ApiResponse::success("章节正文已生成", result)))
+}
+
+pub async fn update_chapter_state(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path((novel_id, chapter_index)): Path<(i32, i32)>,
+    Json(payload): Json<UpdateChapterStateRequest>,
+) -> AppResult<Json<ApiResponse<ChapterStateUpdateResponse>>> {
+    let result = state
+        .creation_agents
+        .update_chapter_state(current_user.user_id, novel_id, chapter_index, payload)
+        .await?;
+    Ok(Json(ApiResponse::success("章节状态已回写", result)))
+}
+
+pub async fn revise_chapter(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path((novel_id, chapter_index)): Path<(i32, i32)>,
+    Json(payload): Json<ReviseChapterRequest>,
+) -> AppResult<Json<ApiResponse<ReviseChapterResponse>>> {
+    let result = state
+        .creation_agents
+        .revise_chapter(current_user.user_id, novel_id, chapter_index, payload)
+        .await?;
+    Ok(Json(ApiResponse::success("章节正文已修订", result)))
 }

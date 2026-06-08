@@ -21,4 +21,12 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/chapters/{chapter_index}/draft",
             post(handler::draft_chapter),
         )
+        .route(
+            "/chapters/{chapter_index}/state-update",
+            post(handler::update_chapter_state),
+        )
+        .route(
+            "/chapters/{chapter_index}/revise",
+            post(handler::revise_chapter),
+        )
 }
