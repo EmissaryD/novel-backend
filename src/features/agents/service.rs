@@ -13,11 +13,11 @@ use crate::{
         agents::dto::{
             AgentJobEventResponse, AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse,
             AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult, BatchChapterStep,
-            BatchStepResult, ChapterStateUpdateResponse, CreationPlanResponse, CreationPlanStage,
-            CreationRunResponse, CreationStage, DraftChapterRequest, DraftChapterResponse,
-            ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
-            RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
-            default_bootstrap_stages,
+            BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse, CreationPlanResponse,
+            CreationPlanStage, CreationRunResponse, CreationStage, DraftChapterRequest,
+            DraftChapterResponse, QaChapterRequest, QaChapterResponse, ReviseChapterRequest,
+            ReviseChapterResponse, RunChapterBatchRequest, RunChapterBatchResponse,
+            RunCreationRequest, UpdateChapterStateRequest, default_bootstrap_stages,
         },
         chapters::Chapter,
         characters::{Character, CharacterRelationship},
@@ -132,6 +132,14 @@ impl CreationAgentService {
                     approval_gate: true,
                 },
                 CreationPlanStage {
+                    stage: CreationStage::ChapterQa,
+                    title: CreationStage::ChapterQa.title(),
+                    description: "检查章节连续性、人物动机、物品状态、剧情点、伏笔和文风一致性。",
+                    writes: vec!["generation_logs"],
+                    dependencies: vec![CreationStage::ChapterDraft],
+                    approval_gate: false,
+                },
+                CreationPlanStage {
                     stage: CreationStage::ChapterState,
                     title: CreationStage::ChapterState.title(),
                     description: "从章节正文抽取事实变化，回写人物、物品、剧情点和伏笔状态。",
@@ -152,7 +160,11 @@ impl CreationAgentService {
                     title: CreationStage::ChapterRevision.title(),
                     description: "按连续性、人物动机、节奏、文风和伏笔一致性修订章节正文。",
                     writes: vec!["chapters", "chapter_versions", "generation_logs"],
-                    dependencies: vec![CreationStage::ChapterDraft, CreationStage::ChapterState],
+                    dependencies: vec![
+                        CreationStage::ChapterDraft,
+                        CreationStage::ChapterQa,
+                        CreationStage::ChapterState,
+                    ],
                     approval_gate: true,
                 },
             ],
@@ -470,6 +482,67 @@ impl CreationAgentService {
             status: updated.status,
             version: updated.version,
             change_note: revision.change_note,
+            generation_log_id: log_id,
+        })
+    }
+
+    pub async fn qa_chapter(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        chapter_index: i32,
+        req: QaChapterRequest,
+    ) -> AppResult<QaChapterResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        let chapter = self
+            .find_chapter_by_index(novel_id, chapter_index)
+            .await?
+            .ok_or_else(|| AppError::not_found("章节不存在"))?;
+        let main_text = chapter
+            .main_text
+            .as_deref()
+            .and_then(clean_str)
+            .ok_or_else(|| AppError::bad_request("章节正文为空，无法进行 QA"))?;
+
+        let context = self.load_context(novel_id, Some(chapter_index)).await?;
+        let prompt = build_chapter_qa_prompt(
+            &context,
+            &chapter,
+            main_text,
+            req.focus,
+            req.extra_instructions,
+        );
+        let (report, log_id) = self
+            .generate_json::<ChapterQaPackage>(
+                novel_id,
+                Some(chapter.id),
+                chapter.outline_id,
+                "agent.creation.chapter_qa",
+                prompt,
+                0.2,
+                4000,
+            )
+            .await?;
+
+        Ok(QaChapterResponse {
+            novel_id,
+            chapter_id: chapter.id,
+            chapter_index: chapter.chapter_index,
+            overall_score: report.overall_score.clamp(0, 100),
+            summary: report
+                .summary
+                .and_then(|value| clean_str(&value).map(str::to_string))
+                .unwrap_or_else(|| "AI 未返回 QA 摘要".to_string()),
+            issues: report
+                .issues
+                .into_iter()
+                .filter_map(qa_issue_from_spec)
+                .collect(),
+            suggestions: report
+                .suggestions
+                .into_iter()
+                .filter_map(|value| clean_str(&value).map(str::to_string))
+                .collect(),
             generation_log_id: log_id,
         })
     }
@@ -825,6 +898,46 @@ impl CreationAgentService {
                     generation_log_id: response.generation_log_id,
                 },
                 Err(err) => failed_batch_step(BatchChapterStep::Draft, err),
+            };
+            let should_continue = result.status != "failed" || continue_on_error;
+            steps.push(result);
+            if !should_continue {
+                return (
+                    BatchChapterResult {
+                        chapter_index,
+                        steps,
+                    },
+                    false,
+                );
+            }
+        }
+
+        if req.qa.unwrap_or(false) {
+            let result = match self
+                .qa_chapter(
+                    user_id,
+                    novel_id,
+                    chapter_index,
+                    QaChapterRequest {
+                        focus: req.qa_focus.clone(),
+                        extra_instructions: req.qa_extra_instructions.clone(),
+                    },
+                )
+                .await
+            {
+                Ok(response) => BatchStepResult {
+                    step: BatchChapterStep::Qa,
+                    status: "succeeded".to_string(),
+                    message: format!(
+                        "章节 QA 已完成，评分 {}，发现 {} 个问题",
+                        response.overall_score,
+                        response.issues.len()
+                    ),
+                    chapter_id: Some(response.chapter_id),
+                    version: None,
+                    generation_log_id: response.generation_log_id,
+                },
+                Err(err) => failed_batch_step(BatchChapterStep::Qa, err),
             };
             let should_continue = result.status != "failed" || continue_on_error;
             steps.push(result);
@@ -3035,6 +3148,26 @@ struct ChapterRevisionSpec {
     change_note: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct ChapterQaPackage {
+    #[serde(default)]
+    overall_score: i32,
+    summary: Option<String>,
+    #[serde(default)]
+    issues: Vec<ChapterQaIssueSpec>,
+    #[serde(default)]
+    suggestions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ChapterQaIssueSpec {
+    category: Option<String>,
+    severity: Option<String>,
+    message: Option<String>,
+    evidence: Option<String>,
+    suggestion: Option<String>,
+}
+
 fn normalize_stages(stages: Option<Vec<CreationStage>>) -> AppResult<Vec<CreationStage>> {
     let stages = stages.unwrap_or_else(default_bootstrap_stages);
     if stages.is_empty() {
@@ -3058,6 +3191,7 @@ fn validate_batch_request(req: &RunChapterBatchRequest) -> AppResult<()> {
         return Err(AppError::bad_request("单次批量流程最多处理 100 章"));
     }
     if !req.draft.unwrap_or(true)
+        && !req.qa.unwrap_or(false)
         && !req.state_update.unwrap_or(true)
         && !req.revise.unwrap_or(false)
         && !req.state_update_after_revision.unwrap_or(false)
@@ -3076,6 +3210,31 @@ fn failed_batch_step(step: BatchChapterStep, err: AppError) -> BatchStepResult {
         version: None,
         generation_log_id: None,
     }
+}
+
+fn qa_issue_from_spec(spec: ChapterQaIssueSpec) -> Option<ChapterQaIssue> {
+    let message = spec.message.as_deref().and_then(clean_str)?.to_string();
+    Some(ChapterQaIssue {
+        category: spec
+            .category
+            .as_deref()
+            .and_then(clean_str)
+            .unwrap_or("general")
+            .to_string(),
+        severity: spec
+            .severity
+            .as_deref()
+            .and_then(clean_str)
+            .unwrap_or("minor")
+            .to_string(),
+        message,
+        evidence: spec
+            .evidence
+            .and_then(|value| clean_str(&value).map(str::to_string)),
+        suggestion: spec
+            .suggestion
+            .and_then(|value| clean_str(&value).map(str::to_string)),
+    })
 }
 
 fn count_batch_steps(chapters: &[BatchChapterResult]) -> (u32, u32) {
@@ -3097,6 +3256,9 @@ fn estimate_batch_total_steps(req: &RunChapterBatchRequest) -> i32 {
     let chapter_count = req.end_chapter_index - req.start_chapter_index + 1;
     let mut steps_per_chapter = 0;
     if req.draft.unwrap_or(true) {
+        steps_per_chapter += 1;
+    }
+    if req.qa.unwrap_or(false) {
         steps_per_chapter += 1;
     }
     if req.state_update.unwrap_or(true) {
@@ -3445,6 +3607,144 @@ fn build_state_update_prompt(
     )
 }
 
+fn build_chapter_qa_prompt(
+    context: &StoryContext,
+    chapter: &Chapter,
+    main_text: &str,
+    focus: Option<Vec<String>>,
+    extra_instructions: Option<String>,
+) -> String {
+    let outline = context.current_outline.as_ref();
+    let focus = focus
+        .unwrap_or_else(|| {
+            vec![
+                "连续性".to_string(),
+                "人物动机".to_string(),
+                "物品状态".to_string(),
+                "剧情点推进".to_string(),
+                "伏笔投放与回收".to_string(),
+                "文风一致性".to_string(),
+                "节奏与可读性".to_string(),
+            ]
+        })
+        .into_iter()
+        .filter_map(|item| clean_str(&item).map(str::to_string))
+        .collect::<Vec<_>>()
+        .join("、");
+
+    format!(
+        r#"请对第 {chapter_index} 章正文进行 QA 和一致性检查。
+
+检查重点：{focus}
+额外要求：{extra}
+
+小说资料：
+- 名称：{name}
+- 题材：{genre}
+- 主题：{topic}
+- 世界观：{worldview}
+- 写作配置：{writing_config}
+
+当前章节纲：
+- 标题：{chapter_title}
+- 大纲：{chapter_summary}
+- 目标：{chapter_goal}
+- 冲突：{chapter_conflict}
+- 转折：{chapter_turning_point}
+- 结果：{chapter_result}
+- 伏笔：{chapter_foreshadowing}
+
+上一章摘要：
+{previous_chapter}
+
+人物：
+{characters}
+
+设定：
+{world_settings}
+
+物品：
+{items}
+
+剧情点：
+{plot_points}
+
+伏笔计划：
+{foreshadowings}
+
+待检查正文：
+{main_text}
+
+请只返回 JSON：
+{{
+  "overall_score": 85,
+  "summary": "整体 QA 结论",
+  "issues": [
+    {{
+      "category": "continuity/motivation/item_state/plot/foreshadowing/style/pacing",
+      "severity": "info/minor/major/critical",
+      "message": "问题说明",
+      "evidence": "正文片段或与设定冲突的依据",
+      "suggestion": "可执行修改建议"
+    }}
+  ],
+  "suggestions": ["全局修订建议"]
+}}
+
+规则：
+- 只指出正文或上下文可支持的问题，不要臆造未提供的设定。
+- 若没有明显问题，issues 返回空数组，overall_score 应不低于 85。
+- critical 表示会破坏主线、人物核心动机、关键物品状态或伏笔回收；major 表示需要修订但不阻断阅读；minor/info 表示局部优化。
+- evidence 应尽量引用正文片段或具体设定名。
+- 不要输出 JSON 之外的解释。"#,
+        chapter_index = chapter.chapter_index,
+        focus = if focus.is_empty() {
+            "综合 QA".to_string()
+        } else {
+            focus
+        },
+        extra = extra_instructions
+            .as_deref()
+            .and_then(clean_str)
+            .unwrap_or("无"),
+        name = context.novel.name,
+        genre = context.novel.genre.as_deref().unwrap_or("未设定"),
+        topic = context.novel.topic.as_deref().unwrap_or("未设定"),
+        worldview = context.novel.worldview.as_deref().unwrap_or("未设定"),
+        writing_config = format_writing_config(context.writing_config.as_ref()),
+        chapter_title = outline
+            .and_then(|value| value.title.as_deref())
+            .or(chapter.title.as_deref())
+            .unwrap_or("未设定"),
+        chapter_summary = outline
+            .and_then(|value| value.summary.as_deref())
+            .or(chapter.summary.as_deref())
+            .unwrap_or("未设定"),
+        chapter_goal = outline
+            .and_then(|value| value.goal.as_deref())
+            .unwrap_or("未设定"),
+        chapter_conflict = outline
+            .and_then(|value| value.conflict.as_deref())
+            .unwrap_or("未设定"),
+        chapter_turning_point = outline
+            .and_then(|value| value.turning_point.as_deref())
+            .unwrap_or("未设定"),
+        chapter_result = outline
+            .and_then(|value| value.result.as_deref())
+            .unwrap_or("未设定"),
+        chapter_foreshadowing = outline
+            .and_then(|value| value.foreshadowing.as_deref())
+            .unwrap_or("未设定"),
+        previous_chapter = context.previous_chapter.as_deref().unwrap_or("无"),
+        characters = join_lines(&context.characters),
+        world_settings = join_lines(&context.world_settings),
+        items = join_lines(&context.items),
+        plot_points = join_lines(&context.plot_points),
+        foreshadowings = join_lines(&context.foreshadowings),
+        main_text = main_text,
+    )
+}
+
 fn build_revision_prompt(
     context: &StoryContext,
     chapter: &Chapter,
@@ -3633,6 +3933,7 @@ mod tests {
             start_chapter_index: 1,
             end_chapter_index: 3,
             draft: None,
+            qa: None,
             state_update: None,
             revise: None,
             state_update_after_revision: None,
@@ -3640,6 +3941,8 @@ mod tests {
             overwrite: None,
             target_words: None,
             draft_extra_instructions: None,
+            qa_focus: None,
+            qa_extra_instructions: None,
             state_extra_instructions: None,
             revision_focus: None,
             revision_extra_instructions: None,
@@ -3672,15 +3975,17 @@ mod tests {
     fn estimates_full_batch_progress_steps() {
         let mut req = batch_request();
         req.end_chapter_index = 4;
+        req.qa = Some(true);
         req.revise = Some(true);
         req.state_update_after_revision = Some(true);
-        assert_eq!(estimate_batch_total_steps(&req), 16);
+        assert_eq!(estimate_batch_total_steps(&req), 20);
     }
 
     #[test]
     fn rejects_batch_without_enabled_steps() {
         let mut req = batch_request();
         req.draft = Some(false);
+        req.qa = Some(false);
         req.state_update = Some(false);
         req.revise = Some(false);
         req.state_update_after_revision = Some(false);

@@ -141,12 +141,13 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 |------|------|------|
 | GET | `/api/v1/novels/{novel_id}/agents/creation/plan` | 获取创作流程、依赖和人工确认点 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/run` | 生成并落库作品定位、世界设定、人物势力、地点、物品、章节纲、剧情点、伏笔 |
-| POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch` | 批量执行章节草稿、状态回写、修订等流水线步骤 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch` | 批量执行章节草稿、QA、状态回写、修订等流水线步骤 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch/stream` | 以 SSE 输出批量章节流水线进度 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/chapter-batch` | 创建可查询的后台章节批处理任务 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}` | 查询后台任务状态、进度和结果 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/events` | 查询后台任务事件流，可用 `after_event_id` 增量拉取 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/draft` | 基于当前 story bible 和章节纲生成单章正文 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/qa` | 检查章节连续性、人物动机、物品状态、剧情点、伏笔和文风一致性 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/state-update` | 从章节正文抽取事实变化并回写人物、物品、剧情点、伏笔 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/revise` | 审校并修订章节正文，写入章节版本 |
 

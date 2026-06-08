@@ -158,3 +158,16 @@ pub async fn revise_chapter(
         .await?;
     Ok(Json(ApiResponse::success("章节正文已修订", result)))
 }
+
+pub async fn qa_chapter(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path((novel_id, chapter_index)): Path<(i32, i32)>,
+    Json(payload): Json<super::dto::QaChapterRequest>,
+) -> AppResult<Json<ApiResponse<super::dto::QaChapterResponse>>> {
+    let result = state
+        .creation_agents
+        .qa_chapter(current_user.user_id, novel_id, chapter_index, payload)
+        .await?;
+    Ok(Json(ApiResponse::success("章节 QA 已完成", result)))
+}

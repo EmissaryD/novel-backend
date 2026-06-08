@@ -14,6 +14,7 @@ pub enum CreationStage {
     PlotPoints,
     Foreshadowings,
     ChapterDraft,
+    ChapterQa,
     ChapterState,
     ChapterRevision,
 }
@@ -30,6 +31,7 @@ impl CreationStage {
             Self::PlotPoints => "plot_points",
             Self::Foreshadowings => "foreshadowings",
             Self::ChapterDraft => "chapter_draft",
+            Self::ChapterQa => "chapter_qa",
             Self::ChapterState => "chapter_state",
             Self::ChapterRevision => "chapter_revision",
         }
@@ -46,6 +48,7 @@ impl CreationStage {
             Self::PlotPoints => "剧情点",
             Self::Foreshadowings => "伏笔规划",
             Self::ChapterDraft => "章节正文",
+            Self::ChapterQa => "章节质量检查",
             Self::ChapterState => "章节状态回写",
             Self::ChapterRevision => "章节修订",
         }
@@ -96,6 +99,7 @@ pub struct RunChapterBatchRequest {
     pub start_chapter_index: i32,
     pub end_chapter_index: i32,
     pub draft: Option<bool>,
+    pub qa: Option<bool>,
     pub state_update: Option<bool>,
     pub revise: Option<bool>,
     pub state_update_after_revision: Option<bool>,
@@ -103,6 +107,8 @@ pub struct RunChapterBatchRequest {
     pub overwrite: Option<bool>,
     pub target_words: Option<i32>,
     pub draft_extra_instructions: Option<String>,
+    pub qa_focus: Option<Vec<String>>,
+    pub qa_extra_instructions: Option<String>,
     pub state_extra_instructions: Option<String>,
     pub revision_focus: Option<Vec<String>>,
     pub revision_extra_instructions: Option<String>,
@@ -181,10 +187,38 @@ pub struct ReviseChapterResponse {
     pub generation_log_id: Option<i32>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct QaChapterRequest {
+    pub focus: Option<Vec<String>>,
+    pub extra_instructions: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QaChapterResponse {
+    pub novel_id: i32,
+    pub chapter_id: i32,
+    pub chapter_index: i32,
+    pub overall_score: i32,
+    pub summary: String,
+    pub issues: Vec<ChapterQaIssue>,
+    pub suggestions: Vec<String>,
+    pub generation_log_id: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChapterQaIssue {
+    pub category: String,
+    pub severity: String,
+    pub message: String,
+    pub evidence: Option<String>,
+    pub suggestion: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BatchChapterStep {
     Draft,
+    Qa,
     StateUpdate,
     Revise,
     StateUpdateAfterRevision,

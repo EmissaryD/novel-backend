@@ -40,4 +40,5 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/chapters/{chapter_index}/revise",
             post(handler::revise_chapter),
         )
+        .route("/chapters/{chapter_index}/qa", post(handler::qa_chapter))
 }

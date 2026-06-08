@@ -879,7 +879,7 @@ Authorization: Bearer {{accessToken}}
   "extra_instructions": "开场要直接进入案件现场，不要慢热铺垫。"
 }
 
-### 批量执行第 1-3 章：草稿 -> 状态回写 -> 修订 -> 修订后回写
+### 批量执行第 1-3 章：草稿 -> QA -> 状态回写 -> 修订 -> 修订后回写
 POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/chapters/batch
 Content-Type: {{json}}
 Accept: {{json}}
@@ -889,6 +889,7 @@ Authorization: Bearer {{accessToken}}
   "start_chapter_index": 1,
   "end_chapter_index": 3,
   "draft": true,
+  "qa": true,
   "state_update": true,
   "revise": true,
   "state_update_after_revision": true,
@@ -896,6 +897,8 @@ Authorization: Bearer {{accessToken}}
   "overwrite": true,
   "target_words": 3000,
   "draft_extra_instructions": "每章都要有明确悬念钩子。",
+  "qa_focus": ["连续性", "人物动机", "物品状态", "伏笔一致性"],
+  "qa_extra_instructions": "优先标出会影响后续章节的硬伤。",
   "state_extra_instructions": "只回写正文中明确发生的事实。",
   "revision_focus": ["连续性", "人物动机", "伏笔一致性"],
   "revision_extra_instructions": "修订时保留原章节核心事件。"
@@ -911,6 +914,7 @@ Authorization: Bearer {{accessToken}}
   "start_chapter_index": 1,
   "end_chapter_index": 3,
   "draft": true,
+  "qa": true,
   "state_update": true,
   "revise": false,
   "continue_on_error": true,
@@ -928,12 +932,14 @@ Authorization: Bearer {{accessToken}}
   "start_chapter_index": 1,
   "end_chapter_index": 3,
   "draft": true,
+  "qa": true,
   "state_update": true,
   "revise": true,
   "state_update_after_revision": true,
   "continue_on_error": true,
   "overwrite": false,
-  "target_words": 3000
+  "target_words": 3000,
+  "qa_focus": ["连续性", "人物动机", "伏笔一致性"]
 }
 
 ###
@@ -949,6 +955,17 @@ Authorization: Bearer {{accessToken}}
 GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{chapterBatchJobId}}/events?after_event_id=0&limit=100
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
+
+### 对第 1 章做 QA/一致性检查
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/chapters/1/qa
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "focus": ["连续性", "人物动机", "物品状态", "剧情点推进", "伏笔一致性", "文风一致性"],
+  "extra_instructions": "按会影响后续章节的严重程度排序。"
+}
 
 ### 从第 1 章正文回写人物/物品/剧情点/伏笔状态
 POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/chapters/1/state-update
