@@ -7,9 +7,7 @@ use axum::{
 
 use crate::{
     common::{
-        error::AppResult,
-        extractor::CurrentUser,
-        pagination::PaginationQuery,
+        error::AppResult, extractor::CurrentUser, pagination::PaginationQuery,
         response::ApiResponse,
     },
     state::AppState,
@@ -26,7 +24,10 @@ pub async fn create(
     Path(novel_id): Path<i32>,
     Json(payload): Json<CreateItemRequest>,
 ) -> AppResult<Json<ApiResponse<ItemDto>>> {
-    let item = state.items.create(current_user.user_id, novel_id, payload).await?;
+    let item = state
+        .items
+        .create(current_user.user_id, novel_id, payload)
+        .await?;
     Ok(Json(ApiResponse::created("创建道具成功", item)))
 }
 
@@ -70,7 +71,10 @@ pub async fn delete(
     current_user: CurrentUser,
     Path((novel_id, id)): Path<(i32, i32)>,
 ) -> AppResult<Json<ApiResponse<()>>> {
-    state.items.delete(current_user.user_id, novel_id, id).await?;
+    state
+        .items
+        .delete(current_user.user_id, novel_id, id)
+        .await?;
     Ok(Json(ApiResponse::message(
         axum::http::StatusCode::OK,
         "删除道具成功",

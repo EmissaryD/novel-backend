@@ -36,9 +36,11 @@ impl BlueprintService {
     pub async fn create(
         &self,
         novel_id: i32,
-        _user_id: Uuid,
+        user_id: Uuid,
         req: CreateBlueprintRequest,
     ) -> AppResult<(BlueprintDto, ConceptMessageDto)> {
+        self.verify_novel_owner(user_id, novel_id).await?;
+
         // 创建蓝图
         let blueprint = self.repo.create(novel_id).await?;
 
@@ -61,6 +63,8 @@ impl BlueprintService {
         if let Some(initial_msg) = req.initial_message {
             let (_, response_msg) = self
                 .send_message(
+                    user_id,
+                    novel_id,
                     blueprint.id,
                     SendMessageRequest {
                         content: initial_msg,
@@ -73,12 +77,24 @@ impl BlueprintService {
         Ok((blueprint.into(), message.into()))
     }
 
-    pub async fn get(&self, blueprint_id: i32) -> AppResult<BlueprintDto> {
-        let blueprint = self.find_by_id(blueprint_id).await?;
+    pub async fn get(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        blueprint_id: i32,
+    ) -> AppResult<BlueprintDto> {
+        let blueprint = self
+            .find_accessible_blueprint(user_id, novel_id, blueprint_id)
+            .await?;
         Ok(blueprint.into())
     }
 
-    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<BlueprintDto>> {
+    pub async fn list_by_novel(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+    ) -> AppResult<Vec<BlueprintDto>> {
+        self.verify_novel_owner(user_id, novel_id).await?;
         let blueprints = self.repo.list_by_novel(novel_id).await?;
         Ok(blueprints.into_iter().map(Into::into).collect())
     }
@@ -105,9 +121,13 @@ impl BlueprintService {
     /// 检查蓝图完成状态
     pub async fn check_completion_status(
         &self,
+        user_id: Uuid,
+        novel_id: i32,
         blueprint_id: i32,
     ) -> AppResult<super::dto::BlueprintCompletionStatus> {
-        let blueprint = self.find_by_id(blueprint_id).await?;
+        let blueprint = self
+            .find_accessible_blueprint(user_id, novel_id, blueprint_id)
+            .await?;
         let checklist = self.build_checklist_from_blueprint(&blueprint);
 
         let all_items = [
@@ -202,10 +222,13 @@ impl BlueprintService {
 
     pub async fn update(
         &self,
+        user_id: Uuid,
+        novel_id: i32,
         blueprint_id: i32,
         req: UpdateBlueprintRequest,
     ) -> AppResult<BlueprintDto> {
-        self.find_by_id(blueprint_id).await?;
+        self.find_accessible_blueprint(user_id, novel_id, blueprint_id)
+            .await?;
         let blueprint = self
             .repo
             .update(
@@ -233,24 +256,45 @@ impl BlueprintService {
         Ok(blueprint.into())
     }
 
-    pub async fn delete(&self, blueprint_id: i32) -> AppResult<()> {
-        self.find_by_id(blueprint_id).await?;
+    pub async fn delete(&self, user_id: Uuid, novel_id: i32, blueprint_id: i32) -> AppResult<()> {
+        self.find_accessible_blueprint(user_id, novel_id, blueprint_id)
+            .await?;
         self.repo.delete(blueprint_id).await
     }
 
     // ── Concept Dialogue ──
 
-    pub async fn list_messages(&self, blueprint_id: i32) -> AppResult<Vec<ConceptMessageDto>> {
+    pub async fn list_messages(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        blueprint_id: i32,
+    ) -> AppResult<Vec<ConceptMessageDto>> {
+        self.verify_access(user_id, novel_id, blueprint_id).await?;
+        self.list_messages_internal(blueprint_id).await
+    }
+
+    /// 内部使用，跳过权限检查（调用方需先验证权限）
+    pub async fn list_messages_internal(
+        &self,
+        blueprint_id: i32,
+    ) -> AppResult<Vec<ConceptMessageDto>> {
         let messages = self.repo.list_messages(blueprint_id).await?;
         Ok(messages.into_iter().map(Into::into).collect())
     }
 
     pub async fn send_message(
         &self,
+        user_id: Uuid,
+        novel_id: i32,
         blueprint_id: i32,
         req: SendMessageRequest,
     ) -> AppResult<(ConceptMessageDto, ConceptMessageDto)> {
-        let blueprint = self.find_by_id(blueprint_id).await?;
+        let blueprint = self
+            .find_accessible_blueprint(user_id, novel_id, blueprint_id)
+            .await?;
+
+        let history = self.repo.list_messages(blueprint_id).await?;
 
         // 保存用户消息
         let user_message = self
@@ -258,8 +302,6 @@ impl BlueprintService {
             .create_message(blueprint_id, "user", &req.content, None)
             .await?;
 
-        // 获取历史消息
-        let history = self.repo.list_messages(blueprint_id).await?;
         let checklist = self.build_checklist_from_blueprint(&blueprint);
 
         // 构建提示词并发送请求（支持工具调用）
@@ -287,10 +329,14 @@ impl BlueprintService {
 
     pub async fn generate_blueprint(
         &self,
+        user_id: Uuid,
+        novel_id: i32,
         blueprint_id: i32,
-        _req: GenerateBlueprintRequest,
+        req: GenerateBlueprintRequest,
     ) -> AppResult<BlueprintDto> {
-        let blueprint = self.find_by_id(blueprint_id).await?;
+        let blueprint = self
+            .find_accessible_blueprint(user_id, novel_id, blueprint_id)
+            .await?;
         let checklist = self.build_checklist_from_blueprint(&blueprint);
 
         if !checklist.is_complete() {
@@ -300,7 +346,9 @@ impl BlueprintService {
         }
 
         // 生成最终蓝图
-        let final_blueprint = self.generate_final_blueprint(&blueprint).await?;
+        let final_blueprint = self
+            .generate_final_blueprint(&blueprint, req.extra_instructions.as_deref())
+            .await?;
 
         let updated = self
             .repo
@@ -344,6 +392,53 @@ impl BlueprintService {
             .ok_or_else(|| AppError::not_found("蓝图不存在"))
     }
 
+    async fn find_blueprint_in_novel(
+        &self,
+        blueprint_id: i32,
+        novel_id: i32,
+    ) -> AppResult<Blueprint> {
+        let blueprint = self.find_by_id(blueprint_id).await?;
+        if blueprint.novel_id != novel_id {
+            return Err(AppError::not_found("蓝图不存在"));
+        }
+        Ok(blueprint)
+    }
+
+    async fn find_accessible_blueprint(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        blueprint_id: i32,
+    ) -> AppResult<Blueprint> {
+        let blueprint = self.find_blueprint_in_novel(blueprint_id, novel_id).await?;
+        self.verify_novel_owner(user_id, novel_id).await?;
+        Ok(blueprint)
+    }
+
+    async fn verify_novel_owner(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {
+        let novel = self
+            .repo
+            .find_novel_by_id(novel_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("小说不存在"))?;
+        if novel.user_id != user_id {
+            return Err(AppError::forbidden("无权操作该小说的蓝图"));
+        }
+        Ok(())
+    }
+
+    /// 验证用户对蓝图的访问权限
+    pub async fn verify_access(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        blueprint_id: i32,
+    ) -> AppResult<()> {
+        self.find_accessible_blueprint(user_id, novel_id, blueprint_id)
+            .await
+            .map(|_| ())
+    }
+
     async fn generate_opener(&self) -> AppResult<String> {
         let system_prompt = include_str!("prompts/concept_dialogue.txt");
 
@@ -361,56 +456,6 @@ impl BlueprintService {
                     .to_string(),
             ),
         }
-    }
-
-    /// 流式生成开场白
-    pub async fn generate_opener_stream(&self) -> AppResult<mpsc::Receiver<AppResult<String>>> {
-        let system_prompt = include_str!("prompts/concept_dialogue.txt");
-        let ai = self.ai.clone();
-
-        let messages = vec![
-            ChatMessage::system(system_prompt),
-            ChatMessage::user("开始对话"),
-        ];
-
-        let stream_rx = ai.chat_stream(messages, None, Some(0.8), Some(500)).await?;
-
-        let (tx, rx) = mpsc::channel(16);
-
-        tokio::spawn(async move {
-            let mut full_content = String::new();
-            let mut rx = stream_rx;
-
-            while let Some(result) = rx.recv().await {
-                match result {
-                    Ok(StreamEvent::Delta(text)) => {
-                        full_content.push_str(&text);
-                        if tx.send(Ok(text)).await.is_err() {
-                            return;
-                        }
-                    }
-                    Ok(StreamEvent::Done) => {
-                        // 如果没有收集到任何内容，发送默认消息
-                        if full_content.is_empty() {
-                            let _ = tx
-                                .send(Ok(
-                                    "你好！我是文思，你的小说概念构建伙伴。告诉我，你脑海中有什么灵感火花？"
-                                        .to_string(),
-                                ))
-                                .await;
-                        }
-                        return;
-                    }
-                    Ok(StreamEvent::ToolCalls(_)) => {}
-                    Err(e) => {
-                        let _ = tx.send(Err(e)).await;
-                        return;
-                    }
-                }
-            }
-        });
-
-        Ok(rx)
     }
 
     async fn process_concept_dialogue(
@@ -962,7 +1007,14 @@ impl BlueprintService {
                         }
                         return;
                     }
-                    Ok(StreamEvent::ToolCalls(_)) => {}
+                    Ok(StreamEvent::ToolCalls(tool_calls)) => {
+                        if !tool_calls.is_empty() {
+                            tracing::debug!(
+                                tool_call_count = tool_calls.len(),
+                                "ignored unexpected stream tool calls"
+                            );
+                        }
+                    }
                     Err(e) => {
                         let _ = tx.send(Err(e)).await;
                         return;
@@ -1136,8 +1188,16 @@ impl BlueprintService {
         ))
     }
 
-    async fn generate_final_blueprint(&self, blueprint: &Blueprint) -> AppResult<String> {
+    async fn generate_final_blueprint(
+        &self,
+        blueprint: &Blueprint,
+        extra_instructions: Option<&str>,
+    ) -> AppResult<String> {
         let system_prompt = include_str!("prompts/blueprint_generation.txt");
+        let extra_instructions = extra_instructions
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("无");
 
         let user_content = format!(
             "请根据以下信息生成完整的小说概念蓝图：\n\
@@ -1151,7 +1211,8 @@ impl BlueprintService {
             \n催化事件：{}\n\
             \n核心主题：{}\n\
             \n备选标题：{:?}\n\
-            \n预期篇幅：{}章",
+            \n预期篇幅：{}章\n\
+            \n额外指令：{}",
             blueprint.initial_spark.as_deref().unwrap_or("未设定"),
             blueprint.genre.as_deref().unwrap_or("未设定"),
             blueprint.tone.as_deref().unwrap_or("未设定"),
@@ -1165,6 +1226,7 @@ impl BlueprintService {
             blueprint.core_theme.as_deref().unwrap_or("未设定"),
             blueprint.working_titles,
             blueprint.expected_chapters.unwrap_or(0),
+            extra_instructions,
         );
 
         let messages = vec![
@@ -1245,7 +1307,14 @@ impl BlueprintService {
                         }
                         return;
                     }
-                    Ok(StreamEvent::ToolCalls(_)) => {}
+                    Ok(StreamEvent::ToolCalls(tool_calls)) => {
+                        if !tool_calls.is_empty() {
+                            tracing::debug!(
+                                tool_call_count = tool_calls.len(),
+                                "ignored unexpected stream tool calls"
+                            );
+                        }
+                    }
                     Err(e) => {
                         let _ = tx.send(Err(e)).await;
                         return;
@@ -1260,10 +1329,14 @@ impl BlueprintService {
     /// 流式将蓝图应用到小说
     pub async fn apply_to_novel_stream(
         &self,
+        user_id: Uuid,
+        novel_id: i32,
         blueprint_id: i32,
         req: super::dto::ApplyToNovelRequest,
     ) -> AppResult<mpsc::Receiver<super::dto::ApplyProgressEvent>> {
-        let blueprint = self.find_by_id(blueprint_id).await?;
+        let blueprint = self
+            .find_accessible_blueprint(user_id, novel_id, blueprint_id)
+            .await?;
 
         // 检查蓝图是否已完成
         if blueprint.status != "completed" {
@@ -1385,7 +1458,14 @@ impl BlueprintService {
                             .await;
                     }
                     Ok(StreamEvent::Done) => break,
-                    Ok(StreamEvent::ToolCalls(_)) => {}
+                    Ok(StreamEvent::ToolCalls(tool_calls)) => {
+                        if !tool_calls.is_empty() {
+                            tracing::debug!(
+                                tool_call_count = tool_calls.len(),
+                                "ignored unexpected stream tool calls"
+                            );
+                        }
+                    }
                     Err(e) => {
                         let _ = tx
                             .send(super::dto::ApplyProgressEvent::Error {
@@ -1480,7 +1560,10 @@ impl BlueprintService {
         let json_str = if response.contains("```json") {
             // 提取代码块中的JSON
             let start = response.find("```json").map(|i| i + 7).unwrap_or(0);
-            let end = response.find("```").unwrap_or(response.len());
+            let end = response[start..]
+                .find("```")
+                .map(|i| start + i)
+                .unwrap_or(response.len());
             &response[start..end]
         } else if response.contains('{') {
             // 尝试找到JSON对象

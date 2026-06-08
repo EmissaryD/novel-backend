@@ -32,6 +32,16 @@ impl ForeshadowingService {
     ) -> AppResult<ForeshadowingDto> {
         req.validate().map_err(AppError::validation)?;
         self.ensure_novel_owner(user_id, novel_id).await?;
+        self.ensure_references_belong_to_novel(
+            novel_id,
+            req.source_outline_id,
+            req.source_chapter_id,
+            req.payoff_outline_id,
+            req.payoff_chapter_id,
+            req.related_character_id,
+            req.related_item_id,
+        )
+        .await?;
         let foreshadowing = self
             .repo
             .create(
@@ -67,12 +77,6 @@ impl ForeshadowingService {
             return Err(AppError::not_found("伏笔不存在"));
         }
         Ok(foreshadowing.into())
-    }
-
-    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<ForeshadowingDto>> {
-        self.ensure_novel_owner(user_id, novel_id).await?;
-        let foreshadowings = self.repo.list_by_novel(novel_id).await?;
-        Ok(foreshadowings.into_iter().map(Into::into).collect())
     }
 
     pub async fn list_paginated(
@@ -113,6 +117,16 @@ impl ForeshadowingService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("伏笔不存在"));
         }
+        self.ensure_references_belong_to_novel(
+            novel_id,
+            req.source_outline_id,
+            req.source_chapter_id,
+            req.payoff_outline_id,
+            req.payoff_chapter_id,
+            req.related_character_id,
+            req.related_item_id,
+        )
+        .await?;
         let foreshadowing = self
             .repo
             .update(
@@ -158,6 +172,78 @@ impl ForeshadowingService {
             .ok_or_else(|| AppError::not_found("小说不存在"))?;
         if novel.user_id != user_id {
             return Err(AppError::forbidden("无权操作该小说"));
+        }
+        Ok(())
+    }
+
+    async fn ensure_references_belong_to_novel(
+        &self,
+        novel_id: i32,
+        source_outline_id: Option<i32>,
+        source_chapter_id: Option<i32>,
+        payoff_outline_id: Option<i32>,
+        payoff_chapter_id: Option<i32>,
+        related_character_id: Option<i32>,
+        related_item_id: Option<i32>,
+    ) -> AppResult<()> {
+        self.ensure_outline_belongs_to_novel(source_outline_id, novel_id, "来源大纲")
+            .await?;
+        self.ensure_chapter_belongs_to_novel(source_chapter_id, novel_id, "来源章节")
+            .await?;
+        self.ensure_outline_belongs_to_novel(payoff_outline_id, novel_id, "回收大纲")
+            .await?;
+        self.ensure_chapter_belongs_to_novel(payoff_chapter_id, novel_id, "回收章节")
+            .await?;
+
+        if let Some(character_id) = related_character_id {
+            if !self
+                .repo
+                .character_belongs_to_novel(character_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request("关联角色不存在于当前小说"));
+            }
+        }
+        if let Some(item_id) = related_item_id {
+            if !self.repo.item_belongs_to_novel(item_id, novel_id).await? {
+                return Err(AppError::bad_request("关联道具不存在于当前小说"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn ensure_outline_belongs_to_novel(
+        &self,
+        outline_id: Option<i32>,
+        novel_id: i32,
+        label: &str,
+    ) -> AppResult<()> {
+        if let Some(outline_id) = outline_id {
+            if !self
+                .repo
+                .outline_belongs_to_novel(outline_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request(format!("{label}不存在于当前小说")));
+            }
+        }
+        Ok(())
+    }
+
+    async fn ensure_chapter_belongs_to_novel(
+        &self,
+        chapter_id: Option<i32>,
+        novel_id: i32,
+        label: &str,
+    ) -> AppResult<()> {
+        if let Some(chapter_id) = chapter_id {
+            if !self
+                .repo
+                .chapter_belongs_to_novel(chapter_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request(format!("{label}不存在于当前小说")));
+            }
         }
         Ok(())
     }

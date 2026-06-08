@@ -126,9 +126,6 @@ impl AppError {
         // PostgreSQL 约束名格式通常是 table_column_key 或 table_columns_key
         let constraint_lower = constraint.to_lowercase();
 
-        // 解析约束名中的表和字段信息
-        let parts: Vec<&str> = constraint_lower.split('_').collect();
-
         // 常见约束的友好消息映射
         match constraint_lower.as_str() {
             // 用户相关

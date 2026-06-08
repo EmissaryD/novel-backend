@@ -57,12 +57,6 @@ impl WorldSettingService {
         Ok(setting.into())
     }
 
-    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<WorldSettingDto>> {
-        self.ensure_novel_owner(user_id, novel_id).await?;
-        let settings = self.repo.list_by_novel(novel_id).await?;
-        Ok(settings.into_iter().map(Into::into).collect())
-    }
-
     pub async fn list_paginated(
         &self,
         user_id: Uuid,

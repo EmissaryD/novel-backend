@@ -61,12 +61,6 @@ impl OutlineService {
         Ok(o.into())
     }
 
-    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<OutlineDto>> {
-        self.verify_novel_owner(user_id, novel_id).await?;
-        let list = self.repo.list_by_novel(novel_id).await?;
-        Ok(list.into_iter().map(Into::into).collect())
-    }
-
     pub async fn list_paginated(
         &self,
         user_id: Uuid,

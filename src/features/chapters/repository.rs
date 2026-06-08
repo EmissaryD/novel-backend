@@ -1,7 +1,10 @@
 use sqlx::PgPool;
 
 use super::model::{Chapter, ChapterVersion};
-use crate::common::error::AppResult;
+use crate::common::{
+    error::AppResult,
+    ownership::{NovelScopedTable, row_belongs_to_novel},
+};
 
 #[derive(Debug, Clone)]
 pub struct ChapterRepository {
@@ -41,16 +44,6 @@ impl ChapterRepository {
             .map_err(Into::into)
     }
 
-    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<Chapter>> {
-        sqlx::query_as::<_, Chapter>(
-            "SELECT * FROM chapters WHERE novel_id = $1 ORDER BY chapter_index",
-        )
-        .bind(novel_id)
-        .fetch_all(&self.db)
-        .await
-        .map_err(Into::into)
-    }
-
     pub async fn list_by_novel_paginated(
         &self,
         novel_id: i32,
@@ -74,6 +67,14 @@ impl ChapterRepository {
             .fetch_one(&self.db)
             .await?;
         Ok(count.0 as u32)
+    }
+
+    pub async fn outline_belongs_to_novel(
+        &self,
+        outline_id: i32,
+        novel_id: i32,
+    ) -> AppResult<bool> {
+        row_belongs_to_novel(&self.db, NovelScopedTable::Outlines, outline_id, novel_id).await
     }
 
     pub async fn update(
@@ -121,25 +122,6 @@ impl ChapterRepository {
     }
 
     // ── Versions ──
-
-    pub async fn create_version(
-        &self,
-        chapter_id: i32,
-        version: i32,
-        main_text: Option<&str>,
-        summary: Option<&str>,
-        change_note: Option<&str>,
-        model_name: Option<&str>,
-        prompt: Option<&str>,
-    ) -> AppResult<ChapterVersion> {
-        sqlx::query_as::<_, ChapterVersion>(
-            r#"INSERT INTO chapter_versions (chapter_id, version, main_text, summary, change_note, model_name, prompt)
-               VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *"#,
-        )
-        .bind(chapter_id).bind(version).bind(main_text).bind(summary)
-        .bind(change_note).bind(model_name).bind(prompt)
-        .fetch_one(&self.db).await.map_err(Into::into)
-    }
 
     pub async fn list_versions(&self, chapter_id: i32) -> AppResult<Vec<ChapterVersion>> {
         sqlx::query_as::<_, ChapterVersion>(

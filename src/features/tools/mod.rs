@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use axum::{routing::{delete, get, post, put}, Router};
+use axum::{
+    Router,
+    routing::{delete, get, post, put},
+};
 
 use crate::state::AppState;
 

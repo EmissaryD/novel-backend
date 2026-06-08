@@ -38,38 +38,50 @@ pub async fn create(
 
 pub async fn get(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
 ) -> AppResult<Json<ApiResponse<BlueprintDto>>> {
-    let blueprint = state.blueprints.get(blueprint_id).await?;
+    let blueprint = state
+        .blueprints
+        .get(current_user.user_id, novel_id, blueprint_id)
+        .await?;
     Ok(Json(ApiResponse::success("获取蓝图成功", blueprint)))
 }
 
 pub async fn list_by_novel(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
+    current_user: CurrentUser,
     Path(novel_id): Path<i32>,
 ) -> AppResult<Json<ApiResponse<Vec<BlueprintDto>>>> {
-    let blueprints = state.blueprints.list_by_novel(novel_id).await?;
+    let blueprints = state
+        .blueprints
+        .list_by_novel(current_user.user_id, novel_id)
+        .await?;
     Ok(Json(ApiResponse::success("获取蓝图列表成功", blueprints)))
 }
 
 pub async fn update(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
     Json(payload): Json<UpdateBlueprintRequest>,
 ) -> AppResult<Json<ApiResponse<BlueprintDto>>> {
-    let blueprint = state.blueprints.update(blueprint_id, payload).await?;
+    let blueprint = state
+        .blueprints
+        .update(current_user.user_id, novel_id, blueprint_id, payload)
+        .await?;
     Ok(Json(ApiResponse::success("更新蓝图成功", blueprint)))
 }
 
 pub async fn delete(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
 ) -> AppResult<Json<ApiResponse<()>>> {
-    state.blueprints.delete(blueprint_id).await?;
+    state
+        .blueprints
+        .delete(current_user.user_id, novel_id, blueprint_id)
+        .await?;
     Ok(Json(ApiResponse::message(
         axum::http::StatusCode::OK,
         "删除蓝图成功",
@@ -80,47 +92,59 @@ pub async fn delete(
 
 pub async fn list_messages(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
 ) -> AppResult<Json<ApiResponse<Vec<ConceptMessageDto>>>> {
-    let messages = state.blueprints.list_messages(blueprint_id).await?;
+    let messages = state
+        .blueprints
+        .list_messages(current_user.user_id, novel_id, blueprint_id)
+        .await?;
     Ok(Json(ApiResponse::success("获取对话消息成功", messages)))
 }
 
 pub async fn send_message(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
     Json(payload): Json<SendMessageRequest>,
 ) -> AppResult<Json<ApiResponse<(ConceptMessageDto, ConceptMessageDto)>>> {
-    let messages = state.blueprints.send_message(blueprint_id, payload).await?;
+    let messages = state
+        .blueprints
+        .send_message(current_user.user_id, novel_id, blueprint_id, payload)
+        .await?;
     Ok(Json(ApiResponse::success("发送消息成功", messages)))
 }
 
 /// 流式发送消息（SSE）
 pub async fn send_message_stream(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
     Json(payload): Json<SendMessageRequest>,
 ) -> AppResult<impl IntoResponse> {
-    // 先保存用户消息
-    let _ = state
+    // 先验证权限
+    state
         .blueprints
-        .save_user_message(blueprint_id, &payload.content)
-        .await;
+        .verify_access(current_user.user_id, novel_id, blueprint_id)
+        .await?;
 
     let content = payload.content;
+    let blueprint = state.blueprints.get_raw(blueprint_id).await?;
+    let history = state
+        .blueprints
+        .list_messages_internal(blueprint_id)
+        .await?
+        .iter()
+        .map(Into::into)
+        .collect();
+    let checklist = state.blueprints.build_checklist_from_blueprint(&blueprint);
+
+    state
+        .blueprints
+        .save_user_message(blueprint_id, &content)
+        .await?;
 
     let stream = async_stream::try_stream! {
-        // 在stream内部获取数据，避免clone大对象
-        let (history, checklist, blueprint) = async {
-            let bp = state.blueprints.get_raw(blueprint_id).await?;
-            let hist = state.blueprints.list_messages(blueprint_id).await?.iter().map(|m| m.into()).collect();
-            let chk = state.blueprints.build_checklist_from_blueprint(&bp);
-            AppResult::Ok((hist, chk, bp))
-        }.await.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.to_string().into() })?;
-
         // 获取流式响应
         let mut stream_rx = state.blueprints
             .process_concept_dialogue_stream(history, checklist, content)
@@ -166,13 +190,13 @@ pub async fn send_message_stream(
 
 pub async fn generate_blueprint(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
     Json(payload): Json<GenerateBlueprintRequest>,
 ) -> AppResult<Json<ApiResponse<BlueprintDto>>> {
     let blueprint = state
         .blueprints
-        .generate_blueprint(blueprint_id, payload)
+        .generate_blueprint(current_user.user_id, novel_id, blueprint_id, payload)
         .await?;
     Ok(Json(ApiResponse::success("生成蓝图成功", blueprint)))
 }
@@ -180,9 +204,15 @@ pub async fn generate_blueprint(
 /// 流式生成蓝图（SSE）
 pub async fn generate_blueprint_stream(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
 ) -> AppResult<impl IntoResponse> {
+    // 先验证权限
+    state
+        .blueprints
+        .verify_access(current_user.user_id, novel_id, blueprint_id)
+        .await?;
+
     let stream = async_stream::try_stream! {
         // 获取原始蓝图并检查清单是否完成
         let blueprint = state.blueprints.get_raw(blueprint_id).await
@@ -247,13 +277,13 @@ pub async fn generate_blueprint_stream(
 /// 将蓝图应用到小说（流式SSE）
 pub async fn apply_blueprint_to_novel(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
     Json(payload): Json<super::dto::ApplyToNovelRequest>,
 ) -> AppResult<impl IntoResponse> {
     let stream_rx = state
         .blueprints
-        .apply_to_novel_stream(blueprint_id, payload)
+        .apply_to_novel_stream(current_user.user_id, novel_id, blueprint_id, payload)
         .await?;
 
     let stream = async_stream::try_stream! {
@@ -274,12 +304,12 @@ pub async fn apply_blueprint_to_novel(
 /// 检查蓝图完成状态
 pub async fn check_completion_status(
     State(state): State<Arc<AppState>>,
-    _current_user: CurrentUser,
-    Path(blueprint_id): Path<i32>,
+    current_user: CurrentUser,
+    Path((novel_id, blueprint_id)): Path<(i32, i32)>,
 ) -> AppResult<Json<ApiResponse<super::dto::BlueprintCompletionStatus>>> {
     let status = state
         .blueprints
-        .check_completion_status(blueprint_id)
+        .check_completion_status(current_user.user_id, novel_id, blueprint_id)
         .await?;
     Ok(Json(ApiResponse::success("获取蓝图完成状态成功", status)))
 }

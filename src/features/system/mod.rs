@@ -11,9 +11,9 @@ pub use service::*;
 use std::sync::Arc;
 
 use axum::{
+    Json, Router,
     extract::State,
     routing::{get, put},
-    Json, Router,
 };
 use serde::Serialize;
 
@@ -33,9 +33,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/v1/settings/{key}", put(set_setting))
 }
 
-async fn health(
-    State(state): State<Arc<AppState>>,
-) -> Json<ApiResponse<HealthPayload>> {
+async fn health(State(state): State<Arc<AppState>>) -> Json<ApiResponse<HealthPayload>> {
     Json(ApiResponse::success(
         "服务运行正常",
         HealthPayload {

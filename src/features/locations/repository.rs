@@ -1,6 +1,9 @@
 use sqlx::PgPool;
 
-use crate::common::error::AppResult;
+use crate::common::{
+    error::AppResult,
+    ownership::{NovelScopedTable, row_belongs_to_novel},
+};
 
 use super::model::Location;
 
@@ -45,14 +48,6 @@ impl LocationRepository {
             .map_err(Into::into)
     }
 
-    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<Location>> {
-        sqlx::query_as::<_, Location>("SELECT * FROM locations WHERE novel_id = $1 ORDER BY name")
-            .bind(novel_id)
-            .fetch_all(&self.db)
-            .await
-            .map_err(Into::into)
-    }
-
     pub async fn list_by_novel_paginated(
         &self,
         novel_id: i32,
@@ -76,6 +71,18 @@ impl LocationRepository {
             .fetch_one(&self.db)
             .await?;
         Ok(count.0 as u32)
+    }
+
+    pub async fn location_belongs_to_novel(
+        &self,
+        location_id: i32,
+        novel_id: i32,
+    ) -> AppResult<bool> {
+        row_belongs_to_novel(&self.db, NovelScopedTable::Locations, location_id, novel_id).await
+    }
+
+    pub async fn force_belongs_to_novel(&self, force_id: i32, novel_id: i32) -> AppResult<bool> {
+        row_belongs_to_novel(&self.db, NovelScopedTable::Forces, force_id, novel_id).await
     }
 
     pub async fn update(

@@ -30,9 +30,4 @@ impl From<SystemSetting> for SettingResponse {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct UpdateSettingRequest {
-    pub value: String,
-}
-
 pub const ALLOW_REGISTRATION: &str = "allow_registration";

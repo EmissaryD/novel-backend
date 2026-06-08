@@ -1,6 +1,6 @@
 use crate::{
     common::error::{AppError, AppResult},
-    features::system::{ALLOW_REGISTRATION, SettingResponse, SharedSystemSettingRepository},
+    features::system::{SettingResponse, SharedSystemSettingRepository},
 };
 
 #[derive(Clone)]
@@ -11,15 +11,6 @@ pub struct SystemService {
 impl SystemService {
     pub fn new(setting_repository: SharedSystemSettingRepository) -> Self {
         Self { setting_repository }
-    }
-
-    pub async fn get_allow_registration(&self) -> AppResult<bool> {
-        let setting = self.setting_repository.get(ALLOW_REGISTRATION).await?;
-        let allow = match setting {
-            Some(s) => s.value.parse::<bool>().unwrap_or(true),
-            None => true,
-        };
-        Ok(allow)
     }
 
     pub async fn get_setting(&self, key: &str) -> AppResult<SettingResponse> {

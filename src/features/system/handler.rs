@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{Path, State},
     Json,
+    extract::{Path, State},
 };
 use serde::Deserialize;
 
@@ -12,7 +12,7 @@ use crate::{
         extractor::CurrentUser,
         response::ApiResponse,
     },
-    features::system::{SettingResponse, UpdateSettingRequest},
+    features::system::SettingResponse,
     state::AppState,
 };
 

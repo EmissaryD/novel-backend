@@ -31,6 +31,8 @@ impl ForceService {
     ) -> AppResult<ForceDto> {
         req.validate().map_err(AppError::validation)?;
         self.verify_novel_owner(user_id, novel_id).await?;
+        self.ensure_character_belongs_to_novel(req.leader_character_id, novel_id)
+            .await?;
         let f = self
             .repo
             .create(
@@ -57,12 +59,6 @@ impl ForceService {
             return Err(AppError::not_found("势力不存在"));
         }
         Ok(f.into())
-    }
-
-    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<ForceDto>> {
-        self.verify_novel_owner(user_id, novel_id).await?;
-        let list = self.repo.list_by_novel(novel_id).await?;
-        Ok(list.into_iter().map(Into::into).collect())
     }
 
     pub async fn list_paginated(
@@ -103,6 +99,8 @@ impl ForceService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("势力不存在"));
         }
+        self.ensure_character_belongs_to_novel(req.leader_character_id, novel_id)
+            .await?;
         let f = self
             .repo
             .update(
@@ -139,6 +137,23 @@ impl ForceService {
             .ok_or_else(|| AppError::not_found("小说不存在"))?;
         if novel.user_id != user_id {
             return Err(AppError::forbidden("无权操作该小说"));
+        }
+        Ok(())
+    }
+
+    async fn ensure_character_belongs_to_novel(
+        &self,
+        character_id: Option<i32>,
+        novel_id: i32,
+    ) -> AppResult<()> {
+        if let Some(character_id) = character_id {
+            if !self
+                .repo
+                .character_belongs_to_novel(character_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request("首领角色不存在于当前小说"));
+            }
         }
         Ok(())
     }

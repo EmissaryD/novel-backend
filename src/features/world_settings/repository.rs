@@ -43,16 +43,6 @@ impl WorldSettingRepository {
             .map_err(Into::into)
     }
 
-    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<WorldSetting>> {
-        sqlx::query_as::<_, WorldSetting>(
-            "SELECT * FROM world_settings WHERE novel_id = $1 ORDER BY category, name",
-        )
-        .bind(novel_id)
-        .fetch_all(&self.db)
-        .await
-        .map_err(Into::into)
-    }
-
     pub async fn list_by_novel_paginated(
         &self,
         novel_id: i32,

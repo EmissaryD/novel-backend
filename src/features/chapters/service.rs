@@ -29,6 +29,8 @@ impl ChapterService {
     ) -> AppResult<ChapterDto> {
         req.validate().map_err(AppError::validation)?;
         self.verify_novel_owner(user_id, novel_id).await?;
+        self.ensure_outline_belongs_to_novel(req.outline_id, novel_id)
+            .await?;
         let status = req.status.as_deref().unwrap_or("draft");
         let c = self
             .repo
@@ -58,12 +60,6 @@ impl ChapterService {
         Ok(c.into())
     }
 
-    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<ChapterSummaryDto>> {
-        self.verify_novel_owner(user_id, novel_id).await?;
-        let list = self.repo.list_by_novel(novel_id).await?;
-        Ok(list.into_iter().map(Into::into).collect())
-    }
-
     pub async fn update(
         &self,
         user_id: Uuid,
@@ -81,6 +77,8 @@ impl ChapterService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("章节不存在"));
         }
+        self.ensure_outline_belongs_to_novel(req.outline_id, novel_id)
+            .await?;
         let c = self
             .repo
             .update(
@@ -181,6 +179,23 @@ impl ChapterService {
             .ok_or_else(|| AppError::not_found("小说不存在"))?;
         if novel.user_id != user_id {
             return Err(AppError::forbidden("无权操作该小说"));
+        }
+        Ok(())
+    }
+
+    async fn ensure_outline_belongs_to_novel(
+        &self,
+        outline_id: Option<i32>,
+        novel_id: i32,
+    ) -> AppResult<()> {
+        if let Some(outline_id) = outline_id {
+            if !self
+                .repo
+                .outline_belongs_to_novel(outline_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request("章节大纲不存在于当前小说"));
+            }
         }
         Ok(())
     }

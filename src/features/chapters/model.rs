@@ -1,7 +1,6 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::FromRow;
 use time::OffsetDateTime;
-use validator::Validate;
 
 // ── Chapter ──
 
@@ -115,6 +114,7 @@ pub struct ChapterVersionDto {
     pub summary: Option<String>,
     pub change_note: Option<String>,
     pub model_name: Option<String>,
+    pub prompt: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
 }
@@ -129,6 +129,7 @@ impl From<ChapterVersion> for ChapterVersionDto {
             summary: v.summary,
             change_note: v.change_note,
             model_name: v.model_name,
+            prompt: v.prompt,
             created_at: v.created_at,
         }
     }

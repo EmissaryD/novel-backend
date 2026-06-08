@@ -25,12 +25,15 @@ services:
       SESSION_TTL_SECS: 604800
       SESSION_COOKIE_NAME: axum.sid
       SESSION_COOKIE_SECURE: "false"
-      APP_ALLOW_ORIGINS: http://localhost:3000
+      APP_ALLOW_ORIGINS: http://localhost:3000|http://localhost:5173
       APP_ALLOW_HEADERS: content-type|authorization
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/novel
       DATABASE_MAX_CONNECTIONS: 10
       REDIS_URL: redis://redis:6379/0
       REDIS_POOL_SIZE: 6
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?OPENAI_API_KEY is required}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o}
     ports:
       - "3000:3000"
 

@@ -6,7 +6,10 @@ mod service;
 
 use std::sync::Arc;
 
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    routing::{get, put},
+};
 
 use crate::state::AppState;
 
@@ -28,6 +31,6 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route(
             "/{character_id}/relationships/{rel_id}",
-            get(handler::update_relationship).delete(handler::delete_relationship),
+            put(handler::update_relationship).delete(handler::delete_relationship),
         )
 }

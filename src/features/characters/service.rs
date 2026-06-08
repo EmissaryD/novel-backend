@@ -37,6 +37,8 @@ impl CharacterService {
     ) -> AppResult<CharacterDto> {
         req.validate().map_err(AppError::validation)?;
         self.verify_novel_owner(user_id, novel_id).await?;
+        self.ensure_force_belongs_to_novel(req.force_id, novel_id)
+            .await?;
         let c = self
             .repo
             .create(
@@ -74,12 +76,6 @@ impl CharacterService {
             return Err(AppError::not_found("角色不存在"));
         }
         Ok(c.into())
-    }
-
-    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<CharacterDto>> {
-        self.verify_novel_owner(user_id, novel_id).await?;
-        let list = self.repo.list_by_novel(novel_id).await?;
-        Ok(list.into_iter().map(Into::into).collect())
     }
 
     pub async fn list_paginated(
@@ -120,6 +116,8 @@ impl CharacterService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("角色不存在"));
         }
+        self.ensure_force_belongs_to_novel(req.force_id, novel_id)
+            .await?;
         let c = self
             .repo
             .update(
@@ -170,6 +168,10 @@ impl CharacterService {
     ) -> AppResult<CharacterRelationshipDto> {
         req.validate().map_err(AppError::validation)?;
         self.verify_novel_owner(user_id, novel_id).await?;
+        self.ensure_character_belongs_to_novel(character_id, novel_id)
+            .await?;
+        self.ensure_character_belongs_to_novel(req.related_character_id, novel_id)
+            .await?;
         let r = self
             .repo
             .create_relationship(
@@ -191,6 +193,8 @@ impl CharacterService {
         character_id: i32,
     ) -> AppResult<Vec<CharacterRelationshipDto>> {
         self.verify_novel_owner(user_id, novel_id).await?;
+        self.ensure_character_belongs_to_novel(character_id, novel_id)
+            .await?;
         let list = self.repo.list_relationships(novel_id, character_id).await?;
         Ok(list.into_iter().map(Into::into).collect())
     }
@@ -199,11 +203,16 @@ impl CharacterService {
         &self,
         user_id: Uuid,
         novel_id: i32,
+        character_id: i32,
         rel_id: i32,
         req: UpdateRelationshipRequest,
     ) -> AppResult<CharacterRelationshipDto> {
         req.validate().map_err(AppError::validation)?;
         self.verify_novel_owner(user_id, novel_id).await?;
+        self.ensure_character_belongs_to_novel(character_id, novel_id)
+            .await?;
+        self.ensure_relationship_in_scope(novel_id, character_id, rel_id)
+            .await?;
         let r = self
             .repo
             .update_relationship(
@@ -220,9 +229,14 @@ impl CharacterService {
         &self,
         user_id: Uuid,
         novel_id: i32,
+        character_id: i32,
         rel_id: i32,
     ) -> AppResult<()> {
         self.verify_novel_owner(user_id, novel_id).await?;
+        self.ensure_character_belongs_to_novel(character_id, novel_id)
+            .await?;
+        self.ensure_relationship_in_scope(novel_id, character_id, rel_id)
+            .await?;
         self.repo.delete_relationship(rel_id).await
     }
 
@@ -234,6 +248,55 @@ impl CharacterService {
             .ok_or_else(|| AppError::not_found("小说不存在"))?;
         if novel.user_id != user_id {
             return Err(AppError::forbidden("无权操作该小说"));
+        }
+        Ok(())
+    }
+
+    async fn ensure_force_belongs_to_novel(
+        &self,
+        force_id: Option<i32>,
+        novel_id: i32,
+    ) -> AppResult<()> {
+        if let Some(force_id) = force_id {
+            if !self.repo.force_belongs_to_novel(force_id, novel_id).await? {
+                return Err(AppError::bad_request("势力不存在于当前小说"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn ensure_character_belongs_to_novel(
+        &self,
+        character_id: i32,
+        novel_id: i32,
+    ) -> AppResult<()> {
+        let character = self
+            .repo
+            .find_by_id(character_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色不存在"))?;
+        if character.novel_id != novel_id {
+            return Err(AppError::not_found("角色不存在"));
+        }
+        Ok(())
+    }
+
+    async fn ensure_relationship_in_scope(
+        &self,
+        novel_id: i32,
+        character_id: i32,
+        rel_id: i32,
+    ) -> AppResult<()> {
+        let relationship = self
+            .repo
+            .find_relationship_by_id(rel_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("角色关系不存在"))?;
+        if relationship.novel_id != novel_id
+            || (relationship.character_id != character_id
+                && relationship.related_character_id != character_id)
+        {
+            return Err(AppError::not_found("角色关系不存在"));
         }
         Ok(())
     }

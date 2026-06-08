@@ -13,7 +13,7 @@ pub mod model;
 pub mod repository;
 pub mod service;
 
-pub use repository::{BlueprintRepository, BlueprintUpdates};
+pub use repository::BlueprintRepository;
 pub use service::BlueprintService;
 
 pub fn routes() -> Router<Arc<AppState>> {

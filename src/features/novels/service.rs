@@ -45,11 +45,6 @@ impl NovelService {
         Ok(novel.into())
     }
 
-    pub async fn list(&self, user_id: Uuid) -> AppResult<Vec<NovelSummary>> {
-        let novels = self.repo.list_by_user(user_id).await?;
-        Ok(novels.into_iter().map(Into::into).collect())
-    }
-
     pub async fn list_paginated(
         &self,
         user_id: Uuid,
@@ -77,6 +72,8 @@ impl NovelService {
     ) -> AppResult<NovelDetail> {
         req.validate().map_err(AppError::validation)?;
         self.find_owned(user_id, novel_id).await?;
+        self.ensure_character_belongs_to_novel(req.protagonist_id, novel_id, "主角角色")
+            .await?;
         let novel = self
             .repo
             .update(
@@ -153,5 +150,23 @@ impl NovelService {
             return Err(AppError::forbidden("无权操作该小说"));
         }
         Ok(novel)
+    }
+
+    async fn ensure_character_belongs_to_novel(
+        &self,
+        character_id: Option<i32>,
+        novel_id: i32,
+        label: &str,
+    ) -> AppResult<()> {
+        if let Some(character_id) = character_id {
+            if !self
+                .repo
+                .character_belongs_to_novel(character_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request(format!("{label}不存在于当前小说")));
+            }
+        }
+        Ok(())
     }
 }

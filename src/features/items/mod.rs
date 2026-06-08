@@ -6,14 +6,10 @@ pub mod service;
 
 use std::sync::Arc;
 
-use axum::{
-    Router,
-    routing::{delete, get, post, put},
-};
+use axum::{Router, routing::get};
 
 use crate::state::AppState;
 
-pub use model::{Item, ItemDto};
 pub use repository::ItemRepository;
 pub use service::ItemService;
 

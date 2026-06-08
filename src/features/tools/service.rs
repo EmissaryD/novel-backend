@@ -2,6 +2,7 @@ use crate::{
     common::error::{AppError, AppResult},
     pkg::ai::ToolDefinition,
 };
+use validator::Validate;
 
 use super::{
     dto::{CreateToolRequest, UpdateToolRequest},
@@ -43,6 +44,8 @@ impl ToolService {
 
     /// 创建自定义工具
     pub async fn create(&self, req: CreateToolRequest) -> AppResult<AiToolDto> {
+        req.validate().map_err(AppError::validation)?;
+
         // 检查名称是否已存在
         if self.repo.find_by_name(&req.name).await?.is_some() {
             return Err(AppError::bad_request("工具名称已存在"));
@@ -62,12 +65,17 @@ impl ToolService {
 
     /// 更新工具
     pub async fn update(&self, tool_id: i32, req: UpdateToolRequest) -> AppResult<AiToolDto> {
+        req.validate().map_err(AppError::validation)?;
+
         // 检查工具是否存在
-        let _existing = self
+        let existing = self
             .repo
             .find_by_id(tool_id)
             .await?
             .ok_or_else(|| AppError::not_found("工具不存在"))?;
+        if existing.is_builtin {
+            return Err(AppError::forbidden("内置工具不可修改"));
+        }
 
         // 验证 parameters（如果提供）
         if let Some(ref params) = req.parameters {
@@ -85,6 +93,14 @@ impl ToolService {
 
     /// 删除工具
     pub async fn delete(&self, tool_id: i32) -> AppResult<()> {
+        let existing = self
+            .repo
+            .find_by_id(tool_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("工具不存在"))?;
+        if existing.is_builtin {
+            return Err(AppError::forbidden("内置工具不可删除"));
+        }
         self.repo.delete(tool_id).await
     }
 
@@ -95,10 +111,7 @@ impl ToolService {
 
     /// 获取所有启用工具的 ToolDefinition（用于 AI 调用）
     pub async fn get_definitions(&self) -> AppResult<Vec<ToolDefinition>> {
-        let tools = self.repo.list_enabled().await?;
-        Ok(tools
-            .iter()
-            .map(|t| ToolDefinition::new(&t.name, &t.description, t.parameters.clone()))
-            .collect())
+        let tools = self.list_enabled().await?;
+        Ok(tools.iter().map(Self::to_definition).collect())
     }
 }

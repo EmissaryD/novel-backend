@@ -6,17 +6,10 @@ mod service;
 
 use std::sync::Arc;
 
-use axum::{
-    Router,
-    routing::{get, post, put, delete},
-};
+use axum::{Router, routing::get};
 
 use crate::state::AppState;
 
-pub use model::{
-    Chapter, ChapterDto, ChapterSummaryDto,
-    ChapterVersion, ChapterVersionDto,
-};
 pub use repository::ChapterRepository;
 pub use service::ChapterService;
 

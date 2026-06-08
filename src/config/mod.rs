@@ -186,7 +186,7 @@ impl AppConfig {
 }
 
 fn env_required(key: &str) -> AppResult<String> {
-    std::env::var(key).map_err(|_| AppError::bad_request(format!("缺少环境变量 {key}")))
+    env_optional(key).ok_or_else(|| AppError::bad_request(format!("缺少环境变量 {key}")))
 }
 
 fn env_optional(key: &str) -> Option<String> {

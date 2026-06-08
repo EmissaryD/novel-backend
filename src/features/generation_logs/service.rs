@@ -28,6 +28,8 @@ impl GenerationLogService {
         req: CreateGenerationLogRequest,
     ) -> AppResult<GenerationLogDto> {
         self.ensure_novel_owner(user_id, novel_id).await?;
+        self.ensure_references_belong_to_novel(novel_id, req.chapter_id, req.outline_id)
+            .await?;
         let log = self
             .repo
             .create(
@@ -56,12 +58,6 @@ impl GenerationLogService {
             return Err(AppError::not_found("生成日志不存在"));
         }
         Ok(log.into())
-    }
-
-    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<GenerationLogDto>> {
-        self.ensure_novel_owner(user_id, novel_id).await?;
-        let logs = self.repo.list_by_novel(novel_id).await?;
-        Ok(logs.into_iter().map(Into::into).collect())
     }
 
     pub async fn list_paginated(
@@ -99,5 +95,32 @@ impl GenerationLogService {
 
     pub async fn verify_novel_owner(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {
         self.ensure_novel_owner(user_id, novel_id).await
+    }
+
+    async fn ensure_references_belong_to_novel(
+        &self,
+        novel_id: i32,
+        chapter_id: Option<i32>,
+        outline_id: Option<i32>,
+    ) -> AppResult<()> {
+        if let Some(chapter_id) = chapter_id {
+            if !self
+                .repo
+                .chapter_belongs_to_novel(chapter_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request("章节不存在于当前小说"));
+            }
+        }
+        if let Some(outline_id) = outline_id {
+            if !self
+                .repo
+                .outline_belongs_to_novel(outline_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request("大纲不存在于当前小说"));
+            }
+        }
+        Ok(())
     }
 }

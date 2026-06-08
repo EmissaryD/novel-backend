@@ -32,6 +32,14 @@ impl ItemService {
     ) -> AppResult<ItemDto> {
         req.validate().map_err(AppError::validation)?;
         self.ensure_novel_owner(user_id, novel_id).await?;
+        self.ensure_references_belong_to_novel(
+            novel_id,
+            req.current_owner_character_id,
+            req.current_owner_force_id,
+            req.current_location_id,
+            req.first_appearance_chapter_id,
+        )
+        .await?;
         let item = self
             .repo
             .create(
@@ -74,12 +82,6 @@ impl ItemService {
         Ok(item.into())
     }
 
-    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<ItemDto>> {
-        self.ensure_novel_owner(user_id, novel_id).await?;
-        let items = self.repo.list_by_novel(novel_id).await?;
-        Ok(items.into_iter().map(Into::into).collect())
-    }
-
     pub async fn list_paginated(
         &self,
         user_id: Uuid,
@@ -118,6 +120,14 @@ impl ItemService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("道具不存在"));
         }
+        self.ensure_references_belong_to_novel(
+            novel_id,
+            req.current_owner_character_id,
+            req.current_owner_force_id,
+            req.current_location_id,
+            req.first_appearance_chapter_id,
+        )
+        .await?;
         let item = self
             .repo
             .update(
@@ -174,5 +184,48 @@ impl ItemService {
 
     async fn verify_novel_owner(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {
         self.ensure_novel_owner(user_id, novel_id).await
+    }
+
+    async fn ensure_references_belong_to_novel(
+        &self,
+        novel_id: i32,
+        owner_character_id: Option<i32>,
+        owner_force_id: Option<i32>,
+        location_id: Option<i32>,
+        first_chapter_id: Option<i32>,
+    ) -> AppResult<()> {
+        if let Some(character_id) = owner_character_id {
+            if !self
+                .repo
+                .character_belongs_to_novel(character_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request("持有角色不存在于当前小说"));
+            }
+        }
+        if let Some(force_id) = owner_force_id {
+            if !self.repo.force_belongs_to_novel(force_id, novel_id).await? {
+                return Err(AppError::bad_request("所属势力不存在于当前小说"));
+            }
+        }
+        if let Some(location_id) = location_id {
+            if !self
+                .repo
+                .location_belongs_to_novel(location_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request("所在地点不存在于当前小说"));
+            }
+        }
+        if let Some(chapter_id) = first_chapter_id {
+            if !self
+                .repo
+                .chapter_belongs_to_novel(chapter_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request("首次登场章节不存在于当前小说"));
+            }
+        }
+        Ok(())
     }
 }

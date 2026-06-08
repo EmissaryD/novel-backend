@@ -7,9 +7,7 @@ use axum::{
 
 use crate::{
     common::{
-        error::AppResult,
-        extractor::CurrentUser,
-        pagination::PaginationQuery,
+        error::AppResult, extractor::CurrentUser, pagination::PaginationQuery,
         response::ApiResponse,
     },
     state::AppState,
@@ -51,7 +49,10 @@ pub async fn get(
     current_user: CurrentUser,
     Path((novel_id, id)): Path<(i32, i32)>,
 ) -> AppResult<Json<ApiResponse<LocationDto>>> {
-    let location = state.locations.get(current_user.user_id, novel_id, id).await?;
+    let location = state
+        .locations
+        .get(current_user.user_id, novel_id, id)
+        .await?;
     Ok(Json(ApiResponse::success("获取地点详情成功", location)))
 }
 
@@ -73,7 +74,10 @@ pub async fn delete(
     current_user: CurrentUser,
     Path((novel_id, id)): Path<(i32, i32)>,
 ) -> AppResult<Json<ApiResponse<()>>> {
-    state.locations.delete(current_user.user_id, novel_id, id).await?;
+    state
+        .locations
+        .delete(current_user.user_id, novel_id, id)
+        .await?;
     Ok(Json(ApiResponse::message(
         axum::http::StatusCode::OK,
         "删除地点成功",

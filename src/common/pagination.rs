@@ -20,12 +20,16 @@ fn default_per_page() -> u32 {
 }
 
 impl PaginationQuery {
+    pub fn page(&self) -> u32 {
+        self.page.max(1)
+    }
+
     pub fn offset(&self) -> u32 {
-        (self.page.saturating_sub(1)) * self.per_page
+        self.page().saturating_sub(1) * self.limit()
     }
 
     pub fn limit(&self) -> u32 {
-        self.per_page.min(100)
+        self.per_page.clamp(1, 100)
     }
 }
 
@@ -46,6 +50,8 @@ pub struct PaginationInfo {
 
 impl<T> PaginatedResponse<T> {
     pub fn new(data: Vec<T>, page: u32, per_page: u32, total: u32) -> Self {
+        let page = page.max(1);
+        let per_page = per_page.clamp(1, 100);
         let total_pages = if per_page > 0 {
             (total + per_page - 1) / per_page
         } else {
@@ -60,5 +66,30 @@ impl<T> PaginatedResponse<T> {
                 total_pages,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offset_uses_capped_limit() {
+        let query = PaginationQuery {
+            page: 2,
+            per_page: 1000,
+        };
+
+        assert_eq!(query.limit(), 100);
+        assert_eq!(query.offset(), 100);
+    }
+
+    #[test]
+    fn response_reports_effective_pagination_values() {
+        let response = PaginatedResponse::<()>::new(Vec::new(), 0, 1000, 250);
+
+        assert_eq!(response.pagination.page, 1);
+        assert_eq!(response.pagination.per_page, 100);
+        assert_eq!(response.pagination.total_pages, 3);
     }
 }

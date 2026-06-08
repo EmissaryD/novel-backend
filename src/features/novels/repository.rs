@@ -1,7 +1,10 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::common::error::AppResult;
+use crate::common::{
+    error::AppResult,
+    ownership::{NovelScopedTable, row_belongs_to_novel},
+};
 
 use super::model::{Novel, WritingConfig};
 
@@ -52,16 +55,6 @@ impl NovelRepository {
             .map_err(Into::into)
     }
 
-    pub async fn list_by_user(&self, user_id: Uuid) -> AppResult<Vec<Novel>> {
-        sqlx::query_as::<_, Novel>(
-            "SELECT * FROM novels WHERE user_id = $1 ORDER BY updated_at DESC",
-        )
-        .bind(user_id)
-        .fetch_all(&self.db)
-        .await
-        .map_err(Into::into)
-    }
-
     pub async fn list_by_user_paginated(
         &self,
         user_id: Uuid,
@@ -85,6 +78,20 @@ impl NovelRepository {
             .fetch_one(&self.db)
             .await?;
         Ok(count.0 as u32)
+    }
+
+    pub async fn character_belongs_to_novel(
+        &self,
+        character_id: i32,
+        novel_id: i32,
+    ) -> AppResult<bool> {
+        row_belongs_to_novel(
+            &self.db,
+            NovelScopedTable::Characters,
+            character_id,
+            novel_id,
+        )
+        .await
     }
 
     pub async fn update(

@@ -6,14 +6,10 @@ pub mod service;
 
 use std::sync::Arc;
 
-use axum::{
-    Router,
-    routing::{get, post},
-};
+use axum::{Router, routing::get};
 
 use crate::state::AppState;
 
-pub use model::{GenerationLog, GenerationLogDto};
 pub use repository::GenerationLogRepository;
 pub use service::GenerationLogService;
 

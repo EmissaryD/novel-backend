@@ -85,7 +85,8 @@ struct ChatResponse {
 #[derive(Debug, Deserialize)]
 struct ChatChoice {
     message: ChatChoiceMessage,
-    finish_reason: Option<String>,
+    #[serde(default, rename = "finish_reason")]
+    _finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

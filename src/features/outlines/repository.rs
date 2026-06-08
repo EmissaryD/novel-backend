@@ -42,16 +42,6 @@ impl OutlineRepository {
             .map_err(Into::into)
     }
 
-    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<Outline>> {
-        sqlx::query_as::<_, Outline>(
-            "SELECT * FROM outlines WHERE novel_id = $1 ORDER BY chapter_index",
-        )
-        .bind(novel_id)
-        .fetch_all(&self.db)
-        .await
-        .map_err(Into::into)
-    }
-
     pub async fn list_by_novel_paginated(
         &self,
         novel_id: i32,

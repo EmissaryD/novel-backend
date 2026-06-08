@@ -1,6 +1,9 @@
 use sqlx::PgPool;
 
-use crate::common::error::AppResult;
+use crate::common::{
+    error::AppResult,
+    ownership::{NovelScopedTable, row_belongs_to_novel},
+};
 
 use super::model::PlotPoint;
 
@@ -51,16 +54,6 @@ impl PlotPointRepository {
             .map_err(Into::into)
     }
 
-    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<PlotPoint>> {
-        sqlx::query_as::<_, PlotPoint>(
-            "SELECT * FROM plot_points WHERE novel_id = $1 ORDER BY created_at DESC",
-        )
-        .bind(novel_id)
-        .fetch_all(&self.db)
-        .await
-        .map_err(Into::into)
-    }
-
     pub async fn list_by_novel_paginated(
         &self,
         novel_id: i32,
@@ -84,6 +77,36 @@ impl PlotPointRepository {
             .fetch_one(&self.db)
             .await?;
         Ok(count.0 as u32)
+    }
+
+    pub async fn chapter_belongs_to_novel(
+        &self,
+        chapter_id: i32,
+        novel_id: i32,
+    ) -> AppResult<bool> {
+        row_belongs_to_novel(&self.db, NovelScopedTable::Chapters, chapter_id, novel_id).await
+    }
+
+    pub async fn outline_belongs_to_novel(
+        &self,
+        outline_id: i32,
+        novel_id: i32,
+    ) -> AppResult<bool> {
+        row_belongs_to_novel(&self.db, NovelScopedTable::Outlines, outline_id, novel_id).await
+    }
+
+    pub async fn character_belongs_to_novel(
+        &self,
+        character_id: i32,
+        novel_id: i32,
+    ) -> AppResult<bool> {
+        row_belongs_to_novel(
+            &self.db,
+            NovelScopedTable::Characters,
+            character_id,
+            novel_id,
+        )
+        .await
     }
 
     pub async fn update(

@@ -45,9 +45,9 @@
 # 应用配置
 APP_NAME=novel
 APP_ENV=development
-LOG_LEVEL=info
-SERVER_HOST=127.0.0.1
-SERVER_PORT=3000
+APP_LOG_LEVEL=info
+APP_HOST=127.0.0.1
+APP_PORT=3000
 
 # 数据库
 DATABASE_URL=postgresql://user:password@localhost:5432/novel
@@ -61,18 +61,18 @@ REDIS_POOL_SIZE=10
 JWT_SECRET=your-secret-key
 JWT_ISSUER=novel-api
 JWT_AUDIENCE=novel-client
-ACCESS_TTL_SECS=3600
+JWT_ACCESS_TTL_SECS=3600
 SESSION_TTL_SECS=86400
 SESSION_COOKIE_NAME=novel_session
 
 # CORS
-CORS_ALLOW_ORIGINS=http://localhost:3000,http://localhost:5173
-CORS_ALLOW_HEADERS=Content-Type,Authorization
+APP_ALLOW_ORIGINS=http://localhost:3000|http://localhost:5173
+APP_ALLOW_HEADERS=content-type|authorization
 
 # AI 配置
 OPENAI_API_KEY=your-api-key
-OPENAI_API_BASE_URL=https://api.openai.com/v1
-OPENAI_MODEL=gpt-4
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-4o
 ```
 
 ### 运行服务

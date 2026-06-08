@@ -117,12 +117,18 @@ pub async fn list_relationships(
 pub async fn update_relationship(
     State(state): State<Arc<AppState>>,
     current_user: CurrentUser,
-    Path((novel_id, _character_id, rel_id)): Path<(i32, i32, i32)>,
+    Path((novel_id, character_id, rel_id)): Path<(i32, i32, i32)>,
     Json(payload): Json<UpdateRelationshipRequest>,
 ) -> AppResult<Json<ApiResponse<CharacterRelationshipDto>>> {
     let r = state
         .characters
-        .update_relationship(current_user.user_id, novel_id, rel_id, payload)
+        .update_relationship(
+            current_user.user_id,
+            novel_id,
+            character_id,
+            rel_id,
+            payload,
+        )
         .await?;
     Ok(Json(ApiResponse::success("更新角色关系成功", r)))
 }
@@ -130,11 +136,11 @@ pub async fn update_relationship(
 pub async fn delete_relationship(
     State(state): State<Arc<AppState>>,
     current_user: CurrentUser,
-    Path((novel_id, _character_id, rel_id)): Path<(i32, i32, i32)>,
+    Path((novel_id, character_id, rel_id)): Path<(i32, i32, i32)>,
 ) -> AppResult<Json<ApiResponse<()>>> {
     state
         .characters
-        .delete_relationship(current_user.user_id, novel_id, rel_id)
+        .delete_relationship(current_user.user_id, novel_id, character_id, rel_id)
         .await?;
     Ok(Json(ApiResponse::message(
         axum::http::StatusCode::OK,

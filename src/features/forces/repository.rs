@@ -1,7 +1,10 @@
 use sqlx::PgPool;
 
 use super::model::Force;
-use crate::common::error::AppResult;
+use crate::common::{
+    error::AppResult,
+    ownership::{NovelScopedTable, row_belongs_to_novel},
+};
 
 #[derive(Debug, Clone)]
 pub struct ForceRepository {
@@ -39,14 +42,6 @@ impl ForceRepository {
             .map_err(Into::into)
     }
 
-    pub async fn list_by_novel(&self, novel_id: i32) -> AppResult<Vec<Force>> {
-        sqlx::query_as::<_, Force>("SELECT * FROM forces WHERE novel_id = $1 ORDER BY id")
-            .bind(novel_id)
-            .fetch_all(&self.db)
-            .await
-            .map_err(Into::into)
-    }
-
     pub async fn list_by_novel_paginated(
         &self,
         novel_id: i32,
@@ -70,6 +65,20 @@ impl ForceRepository {
             .fetch_one(&self.db)
             .await?;
         Ok(count.0 as u32)
+    }
+
+    pub async fn character_belongs_to_novel(
+        &self,
+        character_id: i32,
+        novel_id: i32,
+    ) -> AppResult<bool> {
+        row_belongs_to_novel(
+            &self.db,
+            NovelScopedTable::Characters,
+            character_id,
+            novel_id,
+        )
+        .await
     }
 
     pub async fn update(

@@ -32,6 +32,10 @@ impl LocationService {
     ) -> AppResult<LocationDto> {
         req.validate().map_err(AppError::validation)?;
         self.ensure_novel_owner(user_id, novel_id).await?;
+        self.ensure_location_belongs_to_novel(req.parent_location_id, novel_id, "上级地点")
+            .await?;
+        self.ensure_force_belongs_to_novel(req.faction_id, novel_id, "归属势力")
+            .await?;
         let location = self
             .repo
             .create(
@@ -56,12 +60,6 @@ impl LocationService {
             return Err(AppError::not_found("地点不存在"));
         }
         Ok(location.into())
-    }
-
-    pub async fn list(&self, user_id: Uuid, novel_id: i32) -> AppResult<Vec<LocationDto>> {
-        self.ensure_novel_owner(user_id, novel_id).await?;
-        let locations = self.repo.list_by_novel(novel_id).await?;
-        Ok(locations.into_iter().map(Into::into).collect())
     }
 
     pub async fn list_paginated(
@@ -102,6 +100,13 @@ impl LocationService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("地点不存在"));
         }
+        if req.parent_location_id == Some(id) {
+            return Err(AppError::bad_request("上级地点不能是自身"));
+        }
+        self.ensure_location_belongs_to_novel(req.parent_location_id, novel_id, "上级地点")
+            .await?;
+        self.ensure_force_belongs_to_novel(req.faction_id, novel_id, "归属势力")
+            .await?;
         let location = self
             .repo
             .update(
@@ -142,5 +147,37 @@ impl LocationService {
 
     pub async fn verify_novel_owner(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {
         self.ensure_novel_owner(user_id, novel_id).await
+    }
+
+    async fn ensure_location_belongs_to_novel(
+        &self,
+        location_id: Option<i32>,
+        novel_id: i32,
+        label: &str,
+    ) -> AppResult<()> {
+        if let Some(location_id) = location_id {
+            if !self
+                .repo
+                .location_belongs_to_novel(location_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request(format!("{label}不存在于当前小说")));
+            }
+        }
+        Ok(())
+    }
+
+    async fn ensure_force_belongs_to_novel(
+        &self,
+        force_id: Option<i32>,
+        novel_id: i32,
+        label: &str,
+    ) -> AppResult<()> {
+        if let Some(force_id) = force_id {
+            if !self.repo.force_belongs_to_novel(force_id, novel_id).await? {
+                return Err(AppError::bad_request(format!("{label}不存在于当前小说")));
+            }
+        }
+        Ok(())
     }
 }
