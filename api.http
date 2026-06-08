@@ -879,6 +879,44 @@ Authorization: Bearer {{accessToken}}
   "extra_instructions": "开场要直接进入案件现场，不要慢热铺垫。"
 }
 
+### 批量执行第 1-3 章：草稿 -> 状态回写 -> 修订 -> 修订后回写
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/chapters/batch
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "start_chapter_index": 1,
+  "end_chapter_index": 3,
+  "draft": true,
+  "state_update": true,
+  "revise": true,
+  "state_update_after_revision": true,
+  "continue_on_error": false,
+  "overwrite": true,
+  "target_words": 3000,
+  "draft_extra_instructions": "每章都要有明确悬念钩子。",
+  "state_extra_instructions": "只回写正文中明确发生的事实。",
+  "revision_focus": ["连续性", "人物动机", "伏笔一致性"],
+  "revision_extra_instructions": "修订时保留原章节核心事件。"
+}
+
+### 批量执行第 1-3 章（SSE 进度流）
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/chapters/batch/stream
+Content-Type: {{json}}
+Accept: text/event-stream
+Authorization: Bearer {{accessToken}}
+
+{
+  "start_chapter_index": 1,
+  "end_chapter_index": 3,
+  "draft": true,
+  "state_update": true,
+  "revise": false,
+  "continue_on_error": true,
+  "overwrite": false
+}
+
 ### 从第 1 章正文回写人物/物品/剧情点/伏笔状态
 POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/chapters/1/state-update
 Content-Type: {{json}}

@@ -17,6 +17,11 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/plan", get(handler::plan))
         .route("/run", post(handler::run))
+        .route("/chapters/batch", post(handler::run_chapter_batch))
+        .route(
+            "/chapters/batch/stream",
+            post(handler::stream_chapter_batch),
+        )
         .route(
             "/chapters/{chapter_index}/draft",
             post(handler::draft_chapter),

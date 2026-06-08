@@ -70,23 +70,40 @@ pub struct RunCreationRequest {
     pub extra_instructions: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct DraftChapterRequest {
     pub extra_instructions: Option<String>,
     pub target_words: Option<i32>,
     pub overwrite: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct UpdateChapterStateRequest {
     pub extra_instructions: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ReviseChapterRequest {
     pub focus: Option<Vec<String>>,
     pub extra_instructions: Option<String>,
     pub target_words: Option<i32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RunChapterBatchRequest {
+    pub start_chapter_index: i32,
+    pub end_chapter_index: i32,
+    pub draft: Option<bool>,
+    pub state_update: Option<bool>,
+    pub revise: Option<bool>,
+    pub state_update_after_revision: Option<bool>,
+    pub continue_on_error: Option<bool>,
+    pub overwrite: Option<bool>,
+    pub target_words: Option<i32>,
+    pub draft_extra_instructions: Option<String>,
+    pub state_extra_instructions: Option<String>,
+    pub revision_focus: Option<Vec<String>>,
+    pub revision_extra_instructions: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -160,4 +177,69 @@ pub struct ReviseChapterResponse {
     pub version: i32,
     pub change_note: Option<String>,
     pub generation_log_id: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchChapterStep {
+    Draft,
+    StateUpdate,
+    Revise,
+    StateUpdateAfterRevision,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RunChapterBatchResponse {
+    pub novel_id: i32,
+    pub start_chapter_index: i32,
+    pub end_chapter_index: i32,
+    pub completed_steps: u32,
+    pub failed_steps: u32,
+    pub chapters: Vec<BatchChapterResult>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BatchChapterResult {
+    pub chapter_index: i32,
+    pub steps: Vec<BatchStepResult>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchStepResult {
+    pub step: BatchChapterStep,
+    pub status: String,
+    pub message: String,
+    pub chapter_id: Option<i32>,
+    pub version: Option<i32>,
+    pub generation_log_id: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BatchChapterEvent {
+    Started {
+        novel_id: i32,
+        start_chapter_index: i32,
+        end_chapter_index: i32,
+    },
+    ChapterStarted {
+        chapter_index: i32,
+    },
+    StepFinished {
+        chapter_index: i32,
+        result: BatchStepResult,
+    },
+    ChapterFinished {
+        chapter_index: i32,
+        steps: Vec<BatchStepResult>,
+    },
+    Error {
+        chapter_index: Option<i32>,
+        step: Option<BatchChapterStep>,
+        message: String,
+    },
+    Finished {
+        completed_steps: u32,
+        failed_steps: u32,
+    },
 }

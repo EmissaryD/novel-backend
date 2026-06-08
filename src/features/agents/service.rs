@@ -2,16 +2,19 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, de::DeserializeOwned};
 use sqlx::PgPool;
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::{
     common::error::{AppError, AppResult},
     features::{
         agents::dto::{
-            AgentRecord, AgentStageResult, ChapterStateUpdateResponse, CreationPlanResponse,
-            CreationPlanStage, CreationRunResponse, CreationStage, DraftChapterRequest,
-            DraftChapterResponse, ReviseChapterRequest, ReviseChapterResponse, RunCreationRequest,
-            UpdateChapterStateRequest, default_bootstrap_stages,
+            AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult, BatchChapterStep,
+            BatchStepResult, ChapterStateUpdateResponse, CreationPlanResponse, CreationPlanStage,
+            CreationRunResponse, CreationStage, DraftChapterRequest, DraftChapterResponse,
+            ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
+            RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
+            default_bootstrap_stages,
         },
         chapters::Chapter,
         characters::{Character, CharacterRelationship},
@@ -466,6 +469,302 @@ impl CreationAgentService {
             change_note: revision.change_note,
             generation_log_id: log_id,
         })
+    }
+
+    pub async fn run_chapter_batch(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunChapterBatchRequest,
+    ) -> AppResult<RunChapterBatchResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        validate_batch_request(&req)?;
+
+        let mut chapters = Vec::new();
+        for chapter_index in req.start_chapter_index..=req.end_chapter_index {
+            let (chapter_result, should_continue) = self
+                .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req)
+                .await;
+            chapters.push(chapter_result);
+            if !should_continue {
+                break;
+            }
+        }
+
+        let (completed_steps, failed_steps) = count_batch_steps(&chapters);
+        Ok(RunChapterBatchResponse {
+            novel_id,
+            start_chapter_index: req.start_chapter_index,
+            end_chapter_index: req.end_chapter_index,
+            completed_steps,
+            failed_steps,
+            chapters,
+        })
+    }
+
+    pub async fn stream_chapter_batch(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunChapterBatchRequest,
+    ) -> AppResult<mpsc::Receiver<BatchChapterEvent>> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        validate_batch_request(&req)?;
+
+        let (tx, rx) = mpsc::channel(32);
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BatchChapterEvent::Started {
+                    novel_id,
+                    start_chapter_index: req.start_chapter_index,
+                    end_chapter_index: req.end_chapter_index,
+                })
+                .await;
+
+            let mut completed_steps = 0;
+            let mut failed_steps = 0;
+            for chapter_index in req.start_chapter_index..=req.end_chapter_index {
+                if tx
+                    .send(BatchChapterEvent::ChapterStarted { chapter_index })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+
+                let (chapter_result, should_continue) = service
+                    .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req)
+                    .await;
+
+                for result in &chapter_result.steps {
+                    if result.status == "succeeded" {
+                        completed_steps += 1;
+                    } else if result.status == "failed" {
+                        failed_steps += 1;
+                        let _ = tx
+                            .send(BatchChapterEvent::Error {
+                                chapter_index: Some(chapter_result.chapter_index),
+                                step: Some(result.step),
+                                message: result.message.clone(),
+                            })
+                            .await;
+                    }
+
+                    if tx
+                        .send(BatchChapterEvent::StepFinished {
+                            chapter_index: chapter_result.chapter_index,
+                            result: result.clone(),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+
+                if tx
+                    .send(BatchChapterEvent::ChapterFinished {
+                        chapter_index: chapter_result.chapter_index,
+                        steps: chapter_result.steps,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+
+                if !should_continue {
+                    break;
+                }
+            }
+
+            let _ = tx
+                .send(BatchChapterEvent::Finished {
+                    completed_steps,
+                    failed_steps,
+                })
+                .await;
+        });
+
+        Ok(rx)
+    }
+
+    async fn run_batch_chapter_steps(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        chapter_index: i32,
+        req: &RunChapterBatchRequest,
+    ) -> (BatchChapterResult, bool) {
+        let mut steps = Vec::new();
+        let continue_on_error = req.continue_on_error.unwrap_or(false);
+
+        if req.draft.unwrap_or(true) {
+            let result = match self
+                .draft_chapter(
+                    user_id,
+                    novel_id,
+                    chapter_index,
+                    DraftChapterRequest {
+                        extra_instructions: req.draft_extra_instructions.clone(),
+                        target_words: req.target_words,
+                        overwrite: req.overwrite,
+                    },
+                )
+                .await
+            {
+                Ok(response) => BatchStepResult {
+                    step: BatchChapterStep::Draft,
+                    status: "succeeded".to_string(),
+                    message: "章节草稿已生成".to_string(),
+                    chapter_id: Some(response.chapter_id),
+                    version: Some(response.version),
+                    generation_log_id: response.generation_log_id,
+                },
+                Err(err) => failed_batch_step(BatchChapterStep::Draft, err),
+            };
+            let should_continue = result.status != "failed" || continue_on_error;
+            steps.push(result);
+            if !should_continue {
+                return (
+                    BatchChapterResult {
+                        chapter_index,
+                        steps,
+                    },
+                    false,
+                );
+            }
+        }
+
+        if req.state_update.unwrap_or(true) {
+            let result = self
+                .run_batch_state_update(
+                    user_id,
+                    novel_id,
+                    chapter_index,
+                    BatchChapterStep::StateUpdate,
+                    req.state_extra_instructions.clone(),
+                )
+                .await;
+            let should_continue = result.status != "failed" || continue_on_error;
+            steps.push(result);
+            if !should_continue {
+                return (
+                    BatchChapterResult {
+                        chapter_index,
+                        steps,
+                    },
+                    false,
+                );
+            }
+        }
+
+        if req.revise.unwrap_or(false) {
+            let result = match self
+                .revise_chapter(
+                    user_id,
+                    novel_id,
+                    chapter_index,
+                    ReviseChapterRequest {
+                        focus: req.revision_focus.clone(),
+                        extra_instructions: req.revision_extra_instructions.clone(),
+                        target_words: req.target_words,
+                    },
+                )
+                .await
+            {
+                Ok(response) => BatchStepResult {
+                    step: BatchChapterStep::Revise,
+                    status: "succeeded".to_string(),
+                    message: response
+                        .change_note
+                        .unwrap_or_else(|| "章节正文已修订".to_string()),
+                    chapter_id: Some(response.chapter_id),
+                    version: Some(response.version),
+                    generation_log_id: response.generation_log_id,
+                },
+                Err(err) => failed_batch_step(BatchChapterStep::Revise, err),
+            };
+            let should_continue = result.status != "failed" || continue_on_error;
+            steps.push(result);
+            if !should_continue {
+                return (
+                    BatchChapterResult {
+                        chapter_index,
+                        steps,
+                    },
+                    false,
+                );
+            }
+        }
+
+        if req.state_update_after_revision.unwrap_or(false) {
+            let result = self
+                .run_batch_state_update(
+                    user_id,
+                    novel_id,
+                    chapter_index,
+                    BatchChapterStep::StateUpdateAfterRevision,
+                    req.state_extra_instructions.clone(),
+                )
+                .await;
+            let should_continue = result.status != "failed" || continue_on_error;
+            steps.push(result);
+            if !should_continue {
+                return (
+                    BatchChapterResult {
+                        chapter_index,
+                        steps,
+                    },
+                    false,
+                );
+            }
+        }
+
+        (
+            BatchChapterResult {
+                chapter_index,
+                steps,
+            },
+            true,
+        )
+    }
+
+    async fn run_batch_state_update(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        chapter_index: i32,
+        step: BatchChapterStep,
+        extra_instructions: Option<String>,
+    ) -> BatchStepResult {
+        match self
+            .update_chapter_state(
+                user_id,
+                novel_id,
+                chapter_index,
+                UpdateChapterStateRequest { extra_instructions },
+            )
+            .await
+        {
+            Ok(response) => {
+                let updated_records = response
+                    .updates
+                    .iter()
+                    .map(|stage| stage.records.len())
+                    .sum::<usize>();
+                BatchStepResult {
+                    step,
+                    status: "succeeded".to_string(),
+                    message: format!("章节状态已回写，更新 {} 条记录", updated_records),
+                    chapter_id: Some(response.chapter_id),
+                    version: None,
+                    generation_log_id: response.generation_log_id,
+                }
+            }
+            Err(err) => failed_batch_step(step, err),
+        }
     }
 
     async fn find_owned_novel(&self, user_id: Uuid, novel_id: i32) -> AppResult<Novel> {
@@ -2397,6 +2696,52 @@ fn normalize_stages(stages: Option<Vec<CreationStage>>) -> AppResult<Vec<Creatio
 
 fn normalize_chapter_count(requested: Option<i32>, novel_total: i32) -> i32 {
     requested.unwrap_or(novel_total).clamp(1, 200)
+}
+
+fn validate_batch_request(req: &RunChapterBatchRequest) -> AppResult<()> {
+    if req.start_chapter_index < 1 {
+        return Err(AppError::bad_request("起始章节序号必须大于 0"));
+    }
+    if req.end_chapter_index < req.start_chapter_index {
+        return Err(AppError::bad_request("结束章节序号不能小于起始章节序号"));
+    }
+    if req.end_chapter_index - req.start_chapter_index > 99 {
+        return Err(AppError::bad_request("单次批量流程最多处理 100 章"));
+    }
+    if !req.draft.unwrap_or(true)
+        && !req.state_update.unwrap_or(true)
+        && !req.revise.unwrap_or(false)
+        && !req.state_update_after_revision.unwrap_or(false)
+    {
+        return Err(AppError::bad_request("至少需要启用一个章节处理步骤"));
+    }
+    Ok(())
+}
+
+fn failed_batch_step(step: BatchChapterStep, err: AppError) -> BatchStepResult {
+    BatchStepResult {
+        step,
+        status: "failed".to_string(),
+        message: err.to_string(),
+        chapter_id: None,
+        version: None,
+        generation_log_id: None,
+    }
+}
+
+fn count_batch_steps(chapters: &[BatchChapterResult]) -> (u32, u32) {
+    let mut completed_steps = 0;
+    let mut failed_steps = 0;
+    for chapter in chapters {
+        for step in &chapter.steps {
+            if step.status == "succeeded" {
+                completed_steps += 1;
+            } else if step.status == "failed" {
+                failed_steps += 1;
+            }
+        }
+    }
+    (completed_steps, failed_steps)
 }
 
 fn clean_opt(value: Option<&str>) -> Option<&str> {
