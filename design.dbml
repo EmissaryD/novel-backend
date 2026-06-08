@@ -374,6 +374,43 @@ Table generation_logs {
   }
 }
 
+Table agent_jobs {
+  id integer [primary key]
+  novel_id integer [not null]
+  user_id uuid [not null]
+  job_type text [not null, note: '任务类型，如 chapter_batch']
+  status text [not null, default: 'queued', note: 'queued / running / succeeded / completed_with_errors / failed']
+  progress_completed integer [not null, default: 0, note: '已完成步骤数']
+  progress_total integer [not null, default: 0, note: '预计总步骤数']
+  request_payload jsonb [not null, note: '任务请求快照']
+  result_payload jsonb [note: '任务完成后的结果快照']
+  error_message text [note: '失败信息']
+  started_at datetime
+  finished_at datetime
+  created_at datetime
+  updated_at datetime
+
+  indexes {
+    novel_id
+    user_id
+    status
+    created_at
+  }
+}
+
+Table agent_job_events {
+  id integer [primary key]
+  job_id integer [not null]
+  event_type text [not null, note: 'started / chapter_started / step_finished / chapter_finished / error / finished']
+  payload jsonb [not null, note: '事件完整载荷']
+  created_at datetime
+
+  indexes {
+    (job_id, id)
+    created_at
+  }
+}
+
 Table system_settings {
   key varchar(64) [primary key, note: '设置键名']
   value text [not null, note: '设置值']
@@ -439,6 +476,10 @@ Ref novel_configs: writing_configs.novel_id > novels.id
 Ref novel_logs: generation_logs.novel_id > novels.id
 Ref log_chapter: generation_logs.chapter_id > chapters.id
 Ref log_outline: generation_logs.outline_id > outlines.id
+
+Ref novel_agent_jobs: agent_jobs.novel_id > novels.id
+Ref user_agent_jobs: agent_jobs.user_id > users.id
+Ref agent_job_events_job: agent_job_events.job_id > agent_jobs.id
 
 Ref novel_blueprints: blueprints.novel_id > novels.id
 Ref blueprint_messages: concept_messages.blueprint_id > blueprints.id

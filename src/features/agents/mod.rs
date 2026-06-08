@@ -23,6 +23,12 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(handler::stream_chapter_batch),
         )
         .route(
+            "/jobs/chapter-batch",
+            post(handler::create_chapter_batch_job),
+        )
+        .route("/jobs/{job_id}", get(handler::get_job))
+        .route("/jobs/{job_id}/events", get(handler::list_job_events))
+        .route(
             "/chapters/{chapter_index}/draft",
             post(handler::draft_chapter),
         )

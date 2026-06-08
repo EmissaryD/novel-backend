@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use time::OffsetDateTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -89,7 +91,7 @@ pub struct ReviseChapterRequest {
     pub target_words: Option<i32>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunChapterBatchRequest {
     pub start_chapter_index: i32,
     pub end_chapter_index: i32,
@@ -214,7 +216,7 @@ pub struct BatchStepResult {
     pub generation_log_id: Option<i32>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BatchChapterEvent {
     Started {
@@ -242,4 +244,48 @@ pub enum BatchChapterEvent {
         completed_steps: u32,
         failed_steps: u32,
     },
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AgentJobEventsQuery {
+    pub after_event_id: Option<i32>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentJobResponse {
+    pub id: i32,
+    pub novel_id: i32,
+    pub user_id: uuid::Uuid,
+    pub job_type: String,
+    pub status: String,
+    pub progress_completed: i32,
+    pub progress_total: i32,
+    pub request_payload: Value,
+    pub result_payload: Option<Value>,
+    pub error_message: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentJobEventsResponse {
+    pub job_id: i32,
+    pub events: Vec<AgentJobEventResponse>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentJobEventResponse {
+    pub id: i32,
+    pub job_id: i32,
+    pub event_type: String,
+    pub payload: Value,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }

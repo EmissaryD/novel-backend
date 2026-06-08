@@ -2,7 +2,7 @@ use std::{convert::Infallible, sync::Arc};
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     response::{
         IntoResponse,
         sse::{Event, KeepAlive, Sse},
@@ -15,9 +15,10 @@ use crate::{
 };
 
 use super::dto::{
-    ChapterStateUpdateResponse, CreationPlanResponse, CreationRunResponse, DraftChapterRequest,
-    ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest, RunChapterBatchResponse,
-    RunCreationRequest, UpdateChapterStateRequest,
+    AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse, ChapterStateUpdateResponse,
+    CreationPlanResponse, CreationRunResponse, DraftChapterRequest, ReviseChapterRequest,
+    ReviseChapterResponse, RunChapterBatchRequest, RunChapterBatchResponse, RunCreationRequest,
+    UpdateChapterStateRequest,
 };
 
 pub async fn plan(
@@ -92,6 +93,44 @@ pub async fn stream_chapter_batch(
     };
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+pub async fn create_chapter_batch_job(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path(novel_id): Path<i32>,
+    Json(payload): Json<RunChapterBatchRequest>,
+) -> AppResult<Json<ApiResponse<AgentJobResponse>>> {
+    let result = state
+        .creation_agents
+        .create_chapter_batch_job(current_user.user_id, novel_id, payload)
+        .await?;
+    Ok(Json(ApiResponse::success("章节批处理任务已创建", result)))
+}
+
+pub async fn get_job(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path((novel_id, job_id)): Path<(i32, i32)>,
+) -> AppResult<Json<ApiResponse<AgentJobResponse>>> {
+    let result = state
+        .creation_agents
+        .get_job(current_user.user_id, novel_id, job_id)
+        .await?;
+    Ok(Json(ApiResponse::success("获取任务成功", result)))
+}
+
+pub async fn list_job_events(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path((novel_id, job_id)): Path<(i32, i32)>,
+    Query(query): Query<AgentJobEventsQuery>,
+) -> AppResult<Json<ApiResponse<AgentJobEventsResponse>>> {
+    let result = state
+        .creation_agents
+        .list_job_events(current_user.user_id, novel_id, job_id, query)
+        .await?;
+    Ok(Json(ApiResponse::success("获取任务事件成功", result)))
 }
 
 pub async fn update_chapter_state(

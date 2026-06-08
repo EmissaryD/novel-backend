@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -9,6 +11,7 @@ use crate::{
     common::error::{AppError, AppResult},
     features::{
         agents::dto::{
+            AgentJobEventResponse, AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse,
             AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult, BatchChapterStep,
             BatchStepResult, ChapterStateUpdateResponse, CreationPlanResponse, CreationPlanStage,
             CreationRunResponse, CreationStage, DraftChapterRequest, DraftChapterResponse,
@@ -590,6 +593,205 @@ impl CreationAgentService {
         Ok(rx)
     }
 
+    pub async fn create_chapter_batch_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunChapterBatchRequest,
+    ) -> AppResult<AgentJobResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        validate_batch_request(&req)?;
+
+        let progress_total = estimate_batch_total_steps(&req);
+        let request_payload = serde_json::to_value(&req)
+            .map_err(|err| AppError::internal(format!("任务请求序列化失败: {err}")))?;
+        let job = sqlx::query_as::<_, AgentJobRow>(
+            r#"INSERT INTO agent_jobs
+               (novel_id, user_id, job_type, status, progress_completed, progress_total, request_payload)
+               VALUES ($1, $2, 'chapter_batch', 'queued', 0, $3, $4)
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(user_id)
+        .bind(progress_total)
+        .bind(request_payload)
+        .fetch_one(&self.db)
+        .await?;
+
+        let job_id = job.id;
+        let service = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = service
+                .execute_chapter_batch_job(job_id, user_id, novel_id, req)
+                .await
+            {
+                let message = err.to_string();
+                tracing::error!(job_id, error = %message, "agent job failed");
+                let event = BatchChapterEvent::Error {
+                    chapter_index: None,
+                    step: None,
+                    message: message.clone(),
+                };
+                let _ = service.insert_agent_job_event(job_id, &event).await;
+                let _ = service
+                    .finish_agent_job(job_id, "failed", None, Some(&message))
+                    .await;
+            }
+        });
+
+        Ok(job.into())
+    }
+
+    pub async fn get_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        job_id: i32,
+    ) -> AppResult<AgentJobResponse> {
+        self.find_owned_agent_job(user_id, novel_id, job_id)
+            .await
+            .map(Into::into)
+    }
+
+    pub async fn list_job_events(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        job_id: i32,
+        query: AgentJobEventsQuery,
+    ) -> AppResult<AgentJobEventsResponse> {
+        self.find_owned_agent_job(user_id, novel_id, job_id).await?;
+        let after_event_id = query.after_event_id.unwrap_or(0).max(0);
+        let limit = query.limit.unwrap_or(100).clamp(1, 500);
+        let events = sqlx::query_as::<_, AgentJobEventRow>(
+            r#"SELECT * FROM agent_job_events
+               WHERE job_id = $1 AND id > $2
+               ORDER BY id
+               LIMIT $3"#,
+        )
+        .bind(job_id)
+        .bind(after_event_id)
+        .bind(limit)
+        .fetch_all(&self.db)
+        .await?
+        .into_iter()
+        .map(Into::into)
+        .collect();
+
+        Ok(AgentJobEventsResponse { job_id, events })
+    }
+
+    async fn execute_chapter_batch_job(
+        &self,
+        job_id: i32,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunChapterBatchRequest,
+    ) -> AppResult<()> {
+        self.mark_agent_job_running(job_id).await?;
+        self.insert_agent_job_event(
+            job_id,
+            &BatchChapterEvent::Started {
+                novel_id,
+                start_chapter_index: req.start_chapter_index,
+                end_chapter_index: req.end_chapter_index,
+            },
+        )
+        .await?;
+
+        let mut chapters = Vec::new();
+        let mut completed_steps = 0;
+        let mut failed_steps = 0;
+        let mut processed_steps = 0;
+
+        for chapter_index in req.start_chapter_index..=req.end_chapter_index {
+            self.insert_agent_job_event(
+                job_id,
+                &BatchChapterEvent::ChapterStarted { chapter_index },
+            )
+            .await?;
+
+            let (chapter_result, should_continue) = self
+                .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req)
+                .await;
+
+            for result in &chapter_result.steps {
+                if result.status == "succeeded" {
+                    completed_steps += 1;
+                } else if result.status == "failed" {
+                    failed_steps += 1;
+                    self.insert_agent_job_event(
+                        job_id,
+                        &BatchChapterEvent::Error {
+                            chapter_index: Some(chapter_result.chapter_index),
+                            step: Some(result.step),
+                            message: result.message.clone(),
+                        },
+                    )
+                    .await?;
+                }
+
+                processed_steps += 1;
+                self.update_agent_job_progress(job_id, processed_steps)
+                    .await?;
+                self.insert_agent_job_event(
+                    job_id,
+                    &BatchChapterEvent::StepFinished {
+                        chapter_index: chapter_result.chapter_index,
+                        result: result.clone(),
+                    },
+                )
+                .await?;
+            }
+
+            self.insert_agent_job_event(
+                job_id,
+                &BatchChapterEvent::ChapterFinished {
+                    chapter_index: chapter_result.chapter_index,
+                    steps: chapter_result.steps.clone(),
+                },
+            )
+            .await?;
+            chapters.push(chapter_result);
+
+            if !should_continue {
+                break;
+            }
+        }
+
+        self.insert_agent_job_event(
+            job_id,
+            &BatchChapterEvent::Finished {
+                completed_steps,
+                failed_steps,
+            },
+        )
+        .await?;
+
+        let response = RunChapterBatchResponse {
+            novel_id,
+            start_chapter_index: req.start_chapter_index,
+            end_chapter_index: req.end_chapter_index,
+            completed_steps,
+            failed_steps,
+            chapters,
+        };
+        let result_payload = serde_json::to_value(&response)
+            .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
+        let status = if failed_steps == 0 {
+            "succeeded"
+        } else if req.continue_on_error.unwrap_or(false) {
+            "completed_with_errors"
+        } else {
+            "failed"
+        };
+        let error_message = (failed_steps > 0).then_some("章节批处理存在失败步骤");
+        self.finish_agent_job(job_id, status, Some(result_payload), error_message)
+            .await?;
+
+        Ok(())
+    }
+
     async fn run_batch_chapter_steps(
         &self,
         user_id: Uuid,
@@ -777,6 +979,93 @@ impl CreationAgentService {
             return Err(AppError::forbidden("无权操作该小说"));
         }
         Ok(novel)
+    }
+
+    async fn find_owned_agent_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        job_id: i32,
+    ) -> AppResult<AgentJobRow> {
+        sqlx::query_as::<_, AgentJobRow>(
+            "SELECT * FROM agent_jobs WHERE id = $1 AND novel_id = $2 AND user_id = $3",
+        )
+        .bind(job_id)
+        .bind(novel_id)
+        .bind(user_id)
+        .fetch_optional(&self.db)
+        .await?
+        .ok_or_else(|| AppError::not_found("任务不存在"))
+    }
+
+    async fn mark_agent_job_running(&self, job_id: i32) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE agent_jobs
+               SET status = 'running', started_at = COALESCE(started_at, NOW()), error_message = NULL
+               WHERE id = $1"#,
+        )
+        .bind(job_id)
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    async fn update_agent_job_progress(
+        &self,
+        job_id: i32,
+        progress_completed: i32,
+    ) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE agent_jobs SET progress_completed = LEAST($2, progress_total) WHERE id = $1",
+        )
+        .bind(job_id)
+        .bind(progress_completed)
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    async fn finish_agent_job(
+        &self,
+        job_id: i32,
+        status: &str,
+        result_payload: Option<Value>,
+        error_message: Option<&str>,
+    ) -> AppResult<()> {
+        sqlx::query(
+            r#"UPDATE agent_jobs
+               SET status = $2,
+                   result_payload = COALESCE($3, result_payload),
+                   error_message = $4,
+                   finished_at = NOW()
+               WHERE id = $1"#,
+        )
+        .bind(job_id)
+        .bind(status)
+        .bind(result_payload)
+        .bind(error_message)
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    async fn insert_agent_job_event(
+        &self,
+        job_id: i32,
+        event: &BatchChapterEvent,
+    ) -> AppResult<()> {
+        let payload = serde_json::to_value(event)
+            .map_err(|err| AppError::internal(format!("任务事件序列化失败: {err}")))?;
+        sqlx::query(
+            r#"INSERT INTO agent_job_events (job_id, event_type, payload)
+               VALUES ($1, $2, $3)"#,
+        )
+        .bind(job_id)
+        .bind(batch_event_type(event))
+        .bind(payload)
+        .execute(&self.db)
+        .await?;
+        Ok(())
     }
 
     async fn generate_json<T: DeserializeOwned>(
@@ -2489,6 +2778,66 @@ struct GenerationLogRow {
     id: i32,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct AgentJobRow {
+    id: i32,
+    novel_id: i32,
+    user_id: Uuid,
+    job_type: String,
+    status: String,
+    progress_completed: i32,
+    progress_total: i32,
+    request_payload: Value,
+    result_payload: Option<Value>,
+    error_message: Option<String>,
+    started_at: Option<OffsetDateTime>,
+    finished_at: Option<OffsetDateTime>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+}
+
+impl From<AgentJobRow> for AgentJobResponse {
+    fn from(row: AgentJobRow) -> Self {
+        Self {
+            id: row.id,
+            novel_id: row.novel_id,
+            user_id: row.user_id,
+            job_type: row.job_type,
+            status: row.status,
+            progress_completed: row.progress_completed,
+            progress_total: row.progress_total,
+            request_payload: row.request_payload,
+            result_payload: row.result_payload,
+            error_message: row.error_message,
+            started_at: row.started_at,
+            finished_at: row.finished_at,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct AgentJobEventRow {
+    id: i32,
+    job_id: i32,
+    event_type: String,
+    payload: Value,
+    created_at: OffsetDateTime,
+}
+
+impl From<AgentJobEventRow> for AgentJobEventResponse {
+    fn from(row: AgentJobEventRow) -> Self {
+        Self {
+            id: row.id,
+            job_id: row.job_id,
+            event_type: row.event_type,
+            payload: row.payload,
+            created_at: row.created_at,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct StoryContext {
     novel: Novel,
@@ -2742,6 +3091,35 @@ fn count_batch_steps(chapters: &[BatchChapterResult]) -> (u32, u32) {
         }
     }
     (completed_steps, failed_steps)
+}
+
+fn estimate_batch_total_steps(req: &RunChapterBatchRequest) -> i32 {
+    let chapter_count = req.end_chapter_index - req.start_chapter_index + 1;
+    let mut steps_per_chapter = 0;
+    if req.draft.unwrap_or(true) {
+        steps_per_chapter += 1;
+    }
+    if req.state_update.unwrap_or(true) {
+        steps_per_chapter += 1;
+    }
+    if req.revise.unwrap_or(false) {
+        steps_per_chapter += 1;
+    }
+    if req.state_update_after_revision.unwrap_or(false) {
+        steps_per_chapter += 1;
+    }
+    chapter_count * steps_per_chapter
+}
+
+fn batch_event_type(event: &BatchChapterEvent) -> &'static str {
+    match event {
+        BatchChapterEvent::Started { .. } => "started",
+        BatchChapterEvent::ChapterStarted { .. } => "chapter_started",
+        BatchChapterEvent::StepFinished { .. } => "step_finished",
+        BatchChapterEvent::ChapterFinished { .. } => "chapter_finished",
+        BatchChapterEvent::Error { .. } => "error",
+        BatchChapterEvent::Finished { .. } => "finished",
+    }
 }
 
 fn clean_opt(value: Option<&str>) -> Option<&str> {
@@ -3250,6 +3628,24 @@ fn extract_json_candidate(response: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
+    fn batch_request() -> RunChapterBatchRequest {
+        RunChapterBatchRequest {
+            start_chapter_index: 1,
+            end_chapter_index: 3,
+            draft: None,
+            state_update: None,
+            revise: None,
+            state_update_after_revision: None,
+            continue_on_error: None,
+            overwrite: None,
+            target_words: None,
+            draft_extra_instructions: None,
+            state_extra_instructions: None,
+            revision_focus: None,
+            revision_extra_instructions: None,
+        }
+    }
+
     #[test]
     fn extracts_plain_json_object() {
         assert_eq!(
@@ -3264,5 +3660,34 @@ mod tests {
             extract_json_candidate("```json\n{\"ok\":true}\n```"),
             Some("{\"ok\":true}")
         );
+    }
+
+    #[test]
+    fn estimates_default_batch_progress_steps() {
+        let req = batch_request();
+        assert_eq!(estimate_batch_total_steps(&req), 6);
+    }
+
+    #[test]
+    fn estimates_full_batch_progress_steps() {
+        let mut req = batch_request();
+        req.end_chapter_index = 4;
+        req.revise = Some(true);
+        req.state_update_after_revision = Some(true);
+        assert_eq!(estimate_batch_total_steps(&req), 16);
+    }
+
+    #[test]
+    fn rejects_batch_without_enabled_steps() {
+        let mut req = batch_request();
+        req.draft = Some(false);
+        req.state_update = Some(false);
+        req.revise = Some(false);
+        req.state_update_after_revision = Some(false);
+
+        assert!(matches!(
+            validate_batch_request(&req),
+            Err(AppError::BadRequest(_))
+        ));
     }
 }
