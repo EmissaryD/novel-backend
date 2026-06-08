@@ -141,6 +141,7 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 |------|------|------|
 | GET | `/api/v1/novels/{novel_id}/agents/creation/plan` | 获取创作流程、依赖和人工确认点 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/run` | 生成并落库作品定位、世界设定、人物势力、地点、物品、章节纲、剧情点、伏笔 |
+| GET | `/api/v1/novels/{novel_id}/agents/creation/export` | 汇编已生成章节，导出 `markdown` 或 `plain_text` 内容 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch` | 批量执行章节草稿、QA、状态回写、修订等流水线步骤 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch/stream` | 以 SSE 输出批量章节流水线进度 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/chapter-batch` | 创建可查询的后台章节批处理任务 |

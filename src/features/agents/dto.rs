@@ -323,3 +323,20 @@ pub struct AgentJobEventResponse {
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct ExportNovelQuery {
+    pub format: Option<String>,
+    pub status: Option<String>,
+    pub include_empty: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExportNovelResponse {
+    pub novel_id: i32,
+    pub title: String,
+    pub format: String,
+    pub chapter_count: usize,
+    pub word_count: i32,
+    pub content: String,
+}

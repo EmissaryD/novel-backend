@@ -15,9 +15,10 @@ use crate::{
             AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult, BatchChapterStep,
             BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse, CreationPlanResponse,
             CreationPlanStage, CreationRunResponse, CreationStage, DraftChapterRequest,
-            DraftChapterResponse, QaChapterRequest, QaChapterResponse, ReviseChapterRequest,
-            ReviseChapterResponse, RunChapterBatchRequest, RunChapterBatchResponse,
-            RunCreationRequest, UpdateChapterStateRequest, default_bootstrap_stages,
+            DraftChapterResponse, ExportNovelQuery, ExportNovelResponse, QaChapterRequest,
+            QaChapterResponse, ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
+            RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
+            default_bootstrap_stages,
         },
         chapters::Chapter,
         characters::{Character, CharacterRelationship},
@@ -240,6 +241,58 @@ impl CreationAgentService {
             novel_id,
             stages: results,
             generation_log_id: log_id,
+        })
+    }
+
+    pub async fn export_novel(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        query: ExportNovelQuery,
+    ) -> AppResult<ExportNovelResponse> {
+        let novel = self.find_owned_novel(user_id, novel_id).await?;
+        let format = normalize_export_format(query.format.as_deref())?;
+        let status_filter = query
+            .status
+            .as_deref()
+            .and_then(clean_str)
+            .map(str::to_string);
+        let include_empty = query.include_empty.unwrap_or(false);
+
+        let chapters = sqlx::query_as::<_, Chapter>(
+            r#"SELECT * FROM chapters
+               WHERE novel_id = $1 AND ($2::TEXT IS NULL OR status = $2)
+               ORDER BY chapter_index"#,
+        )
+        .bind(novel_id)
+        .bind(status_filter.as_deref())
+        .fetch_all(&self.db)
+        .await?;
+        let chapters = chapters
+            .into_iter()
+            .filter(|chapter| {
+                include_empty || chapter.main_text.as_deref().and_then(clean_str).is_some()
+            })
+            .collect::<Vec<_>>();
+        let word_count = chapters
+            .iter()
+            .map(|chapter| {
+                chapter
+                    .main_text
+                    .as_deref()
+                    .map(|text| text.chars().count() as i32)
+                    .unwrap_or(0)
+            })
+            .sum();
+        let content = format_exported_novel(&novel, &chapters, format);
+
+        Ok(ExportNovelResponse {
+            novel_id,
+            title: novel.name,
+            format: format.as_str().to_string(),
+            chapter_count: chapters.len(),
+            word_count,
+            content,
         })
     }
 
@@ -3284,6 +3337,86 @@ fn batch_event_type(event: &BatchChapterEvent) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportFormat {
+    Markdown,
+    PlainText,
+}
+
+impl ExportFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown",
+            Self::PlainText => "plain_text",
+        }
+    }
+}
+
+fn normalize_export_format(format: Option<&str>) -> AppResult<ExportFormat> {
+    let format = format
+        .and_then(clean_str)
+        .unwrap_or("markdown")
+        .to_ascii_lowercase();
+    match format.as_str() {
+        "markdown" | "md" => Ok(ExportFormat::Markdown),
+        "plain_text" | "text" | "txt" => Ok(ExportFormat::PlainText),
+        _ => Err(AppError::bad_request(
+            "导出格式只支持 markdown 或 plain_text",
+        )),
+    }
+}
+
+fn format_exported_novel(novel: &Novel, chapters: &[Chapter], format: ExportFormat) -> String {
+    match format {
+        ExportFormat::Markdown => format_markdown_export(novel, chapters),
+        ExportFormat::PlainText => format_plain_text_export(novel, chapters),
+    }
+}
+
+fn format_markdown_export(novel: &Novel, chapters: &[Chapter]) -> String {
+    let mut content = format!("# {}\n\n", novel.name);
+    if let Some(description) = novel.description.as_deref().and_then(clean_str) {
+        content.push_str(description);
+        content.push_str("\n\n");
+    }
+
+    for chapter in chapters {
+        content.push_str(&format!("## {}\n\n", chapter_export_title(chapter)));
+        if let Some(main_text) = chapter.main_text.as_deref().and_then(clean_str) {
+            content.push_str(main_text);
+        }
+        content.push_str("\n\n");
+    }
+
+    content.trim_end().to_string()
+}
+
+fn format_plain_text_export(novel: &Novel, chapters: &[Chapter]) -> String {
+    let mut content = format!("{}\n\n", novel.name);
+    if let Some(description) = novel.description.as_deref().and_then(clean_str) {
+        content.push_str(description);
+        content.push_str("\n\n");
+    }
+
+    for chapter in chapters {
+        content.push_str(&chapter_export_title(chapter));
+        content.push_str("\n\n");
+        if let Some(main_text) = chapter.main_text.as_deref().and_then(clean_str) {
+            content.push_str(main_text);
+        }
+        content.push_str("\n\n");
+    }
+
+    content.trim_end().to_string()
+}
+
+fn chapter_export_title(chapter: &Chapter) -> String {
+    match chapter.title.as_deref().and_then(clean_str) {
+        Some(title) => format!("第 {} 章 {}", chapter.chapter_index, title),
+        None => format!("第 {} 章", chapter.chapter_index),
+    }
+}
+
 fn clean_opt(value: Option<&str>) -> Option<&str> {
     value.and_then(clean_str)
 }
@@ -3992,6 +4125,30 @@ mod tests {
 
         assert!(matches!(
             validate_batch_request(&req),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn normalizes_export_format_aliases() {
+        assert_eq!(
+            normalize_export_format(None).unwrap(),
+            ExportFormat::Markdown
+        );
+        assert_eq!(
+            normalize_export_format(Some("MD")).unwrap(),
+            ExportFormat::Markdown
+        );
+        assert_eq!(
+            normalize_export_format(Some("txt")).unwrap(),
+            ExportFormat::PlainText
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_export_format() {
+        assert!(matches!(
+            normalize_export_format(Some("pdf")),
             Err(AppError::BadRequest(_))
         ));
     }

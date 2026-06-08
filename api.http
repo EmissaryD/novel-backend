@@ -846,6 +846,16 @@ GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/plan
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
 
+### 汇编导出已生成章节（Markdown）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/export?format=markdown
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 汇编导出已发布章节（纯文本）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/export?format=plain_text&status=published
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
 ### 一次性生成 story bible + 章节纲 + 伏笔规划
 POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/run
 Content-Type: {{json}}
