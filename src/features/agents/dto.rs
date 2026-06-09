@@ -371,6 +371,9 @@ pub struct ExportNovelQuery {
     pub format: Option<String>,
     pub status: Option<String>,
     pub include_empty: Option<bool>,
+    pub include_metadata: Option<bool>,
+    pub start_chapter_index: Option<i32>,
+    pub end_chapter_index: Option<i32>,
 }
 
 #[derive(Debug, Serialize)]

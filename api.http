@@ -847,7 +847,7 @@ Accept: {{json}}
 Authorization: Bearer {{accessToken}}
 
 ### 汇编导出已生成章节（Markdown）
-GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/export?format=markdown
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/export?format=markdown&start_chapter_index=1&end_chapter_index=30&include_metadata=true
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
 

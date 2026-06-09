@@ -277,15 +277,22 @@ impl CreationAgentService {
             .as_deref()
             .and_then(clean_str)
             .map(str::to_string);
+        validate_chapter_index_range(query.start_chapter_index, query.end_chapter_index)?;
         let include_empty = query.include_empty.unwrap_or(false);
+        let include_metadata = query.include_metadata.unwrap_or(false);
 
         let chapters = sqlx::query_as::<_, Chapter>(
             r#"SELECT * FROM chapters
-               WHERE novel_id = $1 AND ($2::TEXT IS NULL OR status = $2)
+               WHERE novel_id = $1
+                 AND ($2::TEXT IS NULL OR status = $2)
+                 AND ($3::INTEGER IS NULL OR chapter_index >= $3)
+                 AND ($4::INTEGER IS NULL OR chapter_index <= $4)
                ORDER BY chapter_index"#,
         )
         .bind(novel_id)
         .bind(status_filter.as_deref())
+        .bind(query.start_chapter_index)
+        .bind(query.end_chapter_index)
         .fetch_all(&self.db)
         .await?;
         let chapters = chapters
@@ -304,7 +311,7 @@ impl CreationAgentService {
                     .unwrap_or(0)
             })
             .sum();
-        let content = format_exported_novel(&novel, &chapters, format);
+        let content = format_exported_novel(&novel, &chapters, format, include_metadata);
 
         Ok(ExportNovelResponse {
             novel_id,
@@ -3959,7 +3966,7 @@ fn validate_batch_request(req: &RunChapterBatchRequest) -> AppResult<()> {
     Ok(())
 }
 
-fn validate_novel_qa_range(start: Option<i32>, end: Option<i32>) -> AppResult<()> {
+fn validate_chapter_index_range(start: Option<i32>, end: Option<i32>) -> AppResult<()> {
     if start.is_some_and(|value| value < 1) {
         return Err(AppError::bad_request("起始章节序号必须大于 0"));
     }
@@ -3972,6 +3979,10 @@ fn validate_novel_qa_range(start: Option<i32>, end: Option<i32>) -> AppResult<()
         }
     }
     Ok(())
+}
+
+fn validate_novel_qa_range(start: Option<i32>, end: Option<i32>) -> AppResult<()> {
+    validate_chapter_index_range(start, end)
 }
 
 fn failed_batch_step(step: BatchChapterStep, err: AppError) -> BatchStepResult {
@@ -4150,14 +4161,19 @@ fn normalize_foreshadowing_status(status: Option<&str>) -> Option<&'static str> 
     }
 }
 
-fn format_exported_novel(novel: &Novel, chapters: &[Chapter], format: ExportFormat) -> String {
+fn format_exported_novel(
+    novel: &Novel,
+    chapters: &[Chapter],
+    format: ExportFormat,
+    include_metadata: bool,
+) -> String {
     match format {
-        ExportFormat::Markdown => format_markdown_export(novel, chapters),
-        ExportFormat::PlainText => format_plain_text_export(novel, chapters),
+        ExportFormat::Markdown => format_markdown_export(novel, chapters, include_metadata),
+        ExportFormat::PlainText => format_plain_text_export(novel, chapters, include_metadata),
     }
 }
 
-fn format_markdown_export(novel: &Novel, chapters: &[Chapter]) -> String {
+fn format_markdown_export(novel: &Novel, chapters: &[Chapter], include_metadata: bool) -> String {
     let mut content = format!("# {}\n\n", novel.name);
     if let Some(description) = novel.description.as_deref().and_then(clean_str) {
         content.push_str(description);
@@ -4166,6 +4182,10 @@ fn format_markdown_export(novel: &Novel, chapters: &[Chapter]) -> String {
 
     for chapter in chapters {
         content.push_str(&format!("## {}\n\n", chapter_export_title(chapter)));
+        if include_metadata {
+            content.push_str(&format_markdown_chapter_metadata(chapter));
+            content.push_str("\n\n");
+        }
         if let Some(main_text) = chapter.main_text.as_deref().and_then(clean_str) {
             content.push_str(main_text);
         }
@@ -4175,7 +4195,7 @@ fn format_markdown_export(novel: &Novel, chapters: &[Chapter]) -> String {
     content.trim_end().to_string()
 }
 
-fn format_plain_text_export(novel: &Novel, chapters: &[Chapter]) -> String {
+fn format_plain_text_export(novel: &Novel, chapters: &[Chapter], include_metadata: bool) -> String {
     let mut content = format!("{}\n\n", novel.name);
     if let Some(description) = novel.description.as_deref().and_then(clean_str) {
         content.push_str(description);
@@ -4185,6 +4205,10 @@ fn format_plain_text_export(novel: &Novel, chapters: &[Chapter]) -> String {
     for chapter in chapters {
         content.push_str(&chapter_export_title(chapter));
         content.push_str("\n\n");
+        if include_metadata {
+            content.push_str(&format_plain_text_chapter_metadata(chapter));
+            content.push_str("\n\n");
+        }
         if let Some(main_text) = chapter.main_text.as_deref().and_then(clean_str) {
             content.push_str(main_text);
         }
@@ -4199,6 +4223,33 @@ fn chapter_export_title(chapter: &Chapter) -> String {
         Some(title) => format!("第 {} 章 {}", chapter.chapter_index, title),
         None => format!("第 {} 章", chapter.chapter_index),
     }
+}
+
+fn format_markdown_chapter_metadata(chapter: &Chapter) -> String {
+    let mut lines = vec![format!(
+        "> 状态：{} | 字数：{} | 版本：{}",
+        chapter.status, chapter.word_count, chapter.version
+    )];
+    if let Some(summary) = chapter.summary.as_deref().and_then(clean_str) {
+        lines.push(format!("> 摘要：{}", compact_single_line(summary)));
+    }
+    lines.join("\n")
+}
+
+fn format_plain_text_chapter_metadata(chapter: &Chapter) -> String {
+    let mut lines = vec![
+        format!("状态：{}", chapter.status),
+        format!("字数：{}", chapter.word_count),
+        format!("版本：{}", chapter.version),
+    ];
+    if let Some(summary) = chapter.summary.as_deref().and_then(clean_str) {
+        lines.push(format!("摘要：{}", compact_single_line(summary)));
+    }
+    lines.join("\n")
+}
+
+fn compact_single_line(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn clean_opt(value: Option<&str>) -> Option<&str> {
@@ -5048,6 +5099,41 @@ mod tests {
         }
     }
 
+    fn export_test_novel() -> Novel {
+        Novel {
+            id: 1,
+            user_id: Uuid::nil(),
+            name: "测试小说".to_string(),
+            description: Some("简介".to_string()),
+            genre: None,
+            topic: None,
+            worldview: None,
+            outline: None,
+            protagonist_id: None,
+            status: "ongoing".to_string(),
+            total_chapters: 1,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    fn export_test_chapter() -> Chapter {
+        Chapter {
+            id: 1,
+            novel_id: 1,
+            outline_id: None,
+            chapter_index: 2,
+            title: Some("雨夜".to_string()),
+            summary: Some("第一行\n第二行".to_string()),
+            main_text: Some("正文".to_string()),
+            word_count: 2,
+            status: "revised".to_string(),
+            version: 3,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
     #[test]
     fn extracts_plain_json_object() {
         assert_eq!(
@@ -5150,6 +5236,26 @@ mod tests {
             normalize_export_format(Some("pdf")),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn validates_export_chapter_range() {
+        assert!(validate_chapter_index_range(Some(1), Some(2)).is_ok());
+        assert!(matches!(
+            validate_chapter_index_range(Some(2), Some(1)),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn markdown_export_can_include_metadata() {
+        let novel = export_test_novel();
+        let chapter = export_test_chapter();
+        let content = format_exported_novel(&novel, &[chapter], ExportFormat::Markdown, true);
+
+        assert!(content.contains("> 状态：revised | 字数：2 | 版本：3"));
+        assert!(content.contains("> 摘要：第一行 第二行"));
+        assert!(content.contains("正文"));
     }
 
     #[test]
