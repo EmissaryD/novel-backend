@@ -979,6 +979,79 @@ GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{revisionRunJobI
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
 
+### 创建后台完整创作流水线任务
+# @name createFullPipelineJob
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/full-pipeline
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "continue_on_error": true,
+  "export": true,
+  "creation_run_request": {
+    "chapter_count": 30,
+    "stages": [
+      "novel",
+      "world",
+      "cast",
+      "locations",
+      "items",
+      "outline",
+      "plot_points",
+      "foreshadowings"
+    ],
+    "extra_instructions": "偏都市奇幻悬疑，单章节奏紧凑，伏笔要可回收。"
+  },
+  "chapter_batch_request": {
+    "start_chapter_index": 1,
+    "end_chapter_index": 30,
+    "draft": true,
+    "qa": false,
+    "state_update": true,
+    "revise": false,
+    "state_update_after_revision": false,
+    "overwrite": false,
+    "target_words": 3000,
+    "draft_extra_instructions": "每章都要有明确悬念钩子。",
+    "state_extra_instructions": "只回写正文中明确发生的事实。"
+  },
+  "novel_qa_request": {
+    "start_chapter_index": 1,
+    "end_chapter_index": 30,
+    "max_chapters": 30,
+    "focus": ["跨章节连续性", "伏笔回收", "人物动机", "物品状态"],
+    "extra_instructions": "优先指出会影响主线理解的问题。"
+  },
+  "revision_plan_request": {
+    "start_chapter_index": 1,
+    "end_chapter_index": 30,
+    "max_chapters": 30,
+    "focus": ["伏笔回收", "人物动机", "物品状态"],
+    "extra_instructions": "输出可直接拆分给单章修订接口的任务。"
+  },
+  "export_query": {
+    "format": "markdown",
+    "include_metadata": true,
+    "start_chapter_index": 1,
+    "end_chapter_index": 30
+  }
+}
+
+###
+
+@fullPipelineJobId = {{createFullPipelineJob.response.body.$.data.id}}
+
+### 查询后台完整创作流水线任务
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{fullPipelineJobId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 查询后台完整创作流水线任务事件
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{fullPipelineJobId}}/events?after_event_id=0&limit=100
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
 ### 创建后台整书 QA 任务
 # @name createNovelQaJob
 POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/novel-qa

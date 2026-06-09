@@ -23,7 +23,8 @@ use super::dto::{
     ExecuteNovelRevisionPlanRequest, ExecuteNovelRevisionPlanResponse, ExportNovelQuery,
     ExportNovelResponse, PlanNovelRevisionRequest, PlanNovelRevisionResponse, QaNovelRequest,
     QaNovelResponse, ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
-    RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
+    RunChapterBatchResponse, RunCreationPipelineRequest, RunCreationRequest,
+    UpdateChapterStateRequest,
 };
 
 pub async fn plan(
@@ -176,6 +177,22 @@ pub async fn create_creation_run_job(
         .create_creation_run_job(current_user.user_id, novel_id, payload)
         .await?;
     Ok(Json(ApiResponse::success("基础创作任务已创建", result)))
+}
+
+pub async fn create_full_pipeline_job(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path(novel_id): Path<i32>,
+    Json(payload): Json<RunCreationPipelineRequest>,
+) -> AppResult<Json<ApiResponse<AgentJobResponse>>> {
+    let result = state
+        .creation_agents
+        .create_full_pipeline_job(current_user.user_id, novel_id, payload)
+        .await?;
+    Ok(Json(ApiResponse::success(
+        "完整创作流水线任务已创建",
+        result,
+    )))
 }
 
 pub async fn create_novel_qa_job(

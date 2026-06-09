@@ -116,6 +116,58 @@ pub struct RunChapterBatchRequest {
     pub revision_extra_instructions: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunCreationPipelineRequest {
+    pub creation_run: Option<bool>,
+    pub chapter_batch: Option<bool>,
+    pub novel_qa: Option<bool>,
+    pub revision_plan: Option<bool>,
+    pub revision_run: Option<bool>,
+    pub export: Option<bool>,
+    pub continue_on_error: Option<bool>,
+    pub creation_run_request: Option<RunCreationRequest>,
+    pub chapter_batch_request: Option<RunChapterBatchRequest>,
+    pub novel_qa_request: Option<QaNovelRequest>,
+    pub revision_plan_request: Option<PlanNovelRevisionRequest>,
+    pub revision_run_request: Option<ExecuteNovelRevisionPlanRequest>,
+    pub export_query: Option<ExportNovelQuery>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreationPipelineStep {
+    CreationRun,
+    ChapterBatch,
+    NovelQa,
+    RevisionPlan,
+    RevisionRun,
+    Export,
+}
+
+impl CreationPipelineStep {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CreationRun => "creation_run",
+            Self::ChapterBatch => "chapter_batch",
+            Self::NovelQa => "novel_qa",
+            Self::RevisionPlan => "revision_plan",
+            Self::RevisionRun => "revision_run",
+            Self::Export => "export",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::CreationRun => "基础创作",
+            Self::ChapterBatch => "章节流水线",
+            Self::NovelQa => "整书 QA",
+            Self::RevisionPlan => "修订计划",
+            Self::RevisionRun => "执行修订",
+            Self::Export => "章节导出",
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct CreationPlanResponse {
     pub novel_id: i32,
@@ -291,6 +343,24 @@ pub struct ExecuteNovelRevisionPlanResponse {
     pub chapters: Vec<BatchChapterResult>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct CreationPipelineResponse {
+    pub novel_id: i32,
+    pub status: String,
+    pub completed_steps: u32,
+    pub failed_steps: u32,
+    pub stages: Vec<CreationPipelineStageResult>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreationPipelineStageResult {
+    pub step: CreationPipelineStep,
+    pub title: &'static str,
+    pub status: String,
+    pub message: String,
+    pub result: Option<Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChapterQaIssue {
     pub category: String,
@@ -418,7 +488,7 @@ pub struct AgentJobEventResponse {
     pub created_at: OffsetDateTime,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportNovelQuery {
     pub format: Option<String>,
     pub status: Option<String>,

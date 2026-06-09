@@ -32,6 +32,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(handler::create_chapter_batch_job),
         )
         .route("/jobs/creation-run", post(handler::create_creation_run_job))
+        .route(
+            "/jobs/full-pipeline",
+            post(handler::create_full_pipeline_job),
+        )
         .route("/jobs/novel-qa", post(handler::create_novel_qa_job))
         .route(
             "/jobs/revision-plan",

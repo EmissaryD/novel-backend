@@ -378,7 +378,7 @@ Table agent_jobs {
   id integer [primary key]
   novel_id integer [not null]
   user_id uuid [not null]
-  job_type text [not null, note: '任务类型：creation_run / chapter_batch / novel_qa / revision_plan / revision_run']
+  job_type text [not null, note: '任务类型：creation_run / chapter_batch / novel_qa / revision_plan / revision_run / full_pipeline']
   status text [not null, default: 'queued', note: 'queued / running / cancel_requested / cancelled / succeeded / completed_with_errors / failed']
   progress_completed integer [not null, default: 0, note: '已完成步骤数']
   progress_total integer [not null, default: 0, note: '预计总步骤数']

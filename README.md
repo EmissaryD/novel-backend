@@ -148,6 +148,7 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch` | 批量执行章节草稿、QA、状态回写、修订等流水线步骤 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch/stream` | 以 SSE 输出批量章节流水线进度 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/creation-run` | 创建可查询的后台基础创作任务 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/full-pipeline` | 创建可查询的完整创作流水线任务，串联基础创作、章节生成、整书 QA、修订计划和修订执行 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/chapter-batch` | 创建可查询的后台章节批处理任务 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/novel-qa` | 创建可查询的后台整书 QA 任务 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/revision-plan` | 创建可查询的后台整书修订计划任务 |
