@@ -144,6 +144,7 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | GET | `/api/v1/novels/{novel_id}/agents/creation/export` | 汇编已生成章节，导出 `markdown` 或 `plain_text` 内容 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch` | 批量执行章节草稿、QA、状态回写、修订等流水线步骤 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch/stream` | 以 SSE 输出批量章节流水线进度 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/creation-run` | 创建可查询的后台基础创作任务 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/chapter-batch` | 创建可查询的后台章节批处理任务 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}` | 查询后台任务状态、进度和结果 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/events` | 查询后台任务事件流，可用 `after_event_id` 增量拉取 |

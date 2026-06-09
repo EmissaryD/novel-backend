@@ -121,6 +121,19 @@ pub async fn create_chapter_batch_job(
     Ok(Json(ApiResponse::success("章节批处理任务已创建", result)))
 }
 
+pub async fn create_creation_run_job(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path(novel_id): Path<i32>,
+    Json(payload): Json<RunCreationRequest>,
+) -> AppResult<Json<ApiResponse<AgentJobResponse>>> {
+    let result = state
+        .creation_agents
+        .create_creation_run_job(current_user.user_id, novel_id, payload)
+        .await?;
+    Ok(Json(ApiResponse::success("基础创作任务已创建", result)))
+}
+
 pub async fn get_job(
     State(state): State<Arc<AppState>>,
     current_user: CurrentUser,

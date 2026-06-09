@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -180,6 +180,7 @@ impl CreationAgentService {
     ) -> AppResult<CreationRunResponse> {
         let novel = self.find_owned_novel(user_id, novel_id).await?;
         let stages = normalize_stages(req.stages)?;
+        validate_bootstrap_stages(&stages)?;
         let stage_set: HashSet<CreationStage> = stages.iter().copied().collect();
         let chapter_count = normalize_chapter_count(req.chapter_count, novel.total_chapters);
         let context = self.load_context(novel_id, None).await?;
@@ -768,6 +769,60 @@ impl CreationAgentService {
         Ok(job.into())
     }
 
+    pub async fn create_creation_run_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunCreationRequest,
+    ) -> AppResult<AgentJobResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        let stages = normalize_stages(req.stages.clone())?;
+        validate_bootstrap_stages(&stages)?;
+
+        let progress_total = count_unique_stages(&stages) as i32;
+        let request_payload = serde_json::to_value(&req)
+            .map_err(|err| AppError::internal(format!("任务请求序列化失败: {err}")))?;
+        let job = sqlx::query_as::<_, AgentJobRow>(
+            r#"INSERT INTO agent_jobs
+               (novel_id, user_id, job_type, status, progress_completed, progress_total, request_payload)
+               VALUES ($1, $2, 'creation_run', 'queued', 0, $3, $4)
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(user_id)
+        .bind(progress_total)
+        .bind(request_payload)
+        .fetch_one(&self.db)
+        .await?;
+
+        let job_id = job.id;
+        let service = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = service
+                .execute_creation_run_job(job_id, user_id, novel_id, req, stages)
+                .await
+            {
+                let message = err.to_string();
+                tracing::error!(job_id, error = %message, "agent job failed");
+                let _ = service
+                    .insert_agent_job_event_payload(
+                        job_id,
+                        "error",
+                        json!({
+                            "type": "error",
+                            "message": message,
+                        }),
+                    )
+                    .await;
+                let _ = service
+                    .finish_agent_job(job_id, "failed", None, Some(&message))
+                    .await;
+            }
+        });
+
+        Ok(job.into())
+    }
+
     pub async fn get_job(
         &self,
         user_id: Uuid,
@@ -805,6 +860,65 @@ impl CreationAgentService {
         .collect();
 
         Ok(AgentJobEventsResponse { job_id, events })
+    }
+
+    async fn execute_creation_run_job(
+        &self,
+        job_id: i32,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunCreationRequest,
+        stages: Vec<CreationStage>,
+    ) -> AppResult<()> {
+        self.mark_agent_job_running(job_id).await?;
+        self.insert_agent_job_event_payload(
+            job_id,
+            "started",
+            json!({
+                "type": "started",
+                "novel_id": novel_id,
+                "stages": stages.iter().map(|stage| stage.as_str()).collect::<Vec<_>>(),
+            }),
+        )
+        .await?;
+
+        let result = self.run(user_id, novel_id, req).await?;
+        for (index, stage) in result.stages.iter().enumerate() {
+            let progress_completed = (index + 1) as i32;
+            self.update_agent_job_progress(job_id, progress_completed)
+                .await?;
+            self.insert_agent_job_event_payload(
+                job_id,
+                "stage_finished",
+                json!({
+                    "type": "stage_finished",
+                    "stage": stage.stage.as_str(),
+                    "status": stage.status,
+                    "summary": stage.summary,
+                    "records": stage.records,
+                }),
+            )
+            .await?;
+        }
+
+        self.insert_agent_job_event_payload(
+            job_id,
+            "finished",
+            json!({
+                "type": "finished",
+                "completed_steps": result.stages.len(),
+                "failed_steps": 0,
+                "generation_log_id": result.generation_log_id,
+            }),
+        )
+        .await?;
+
+        let result_payload = serde_json::to_value(&result)
+            .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
+        self.finish_agent_job(job_id, "succeeded", Some(result_payload), None)
+            .await?;
+
+        Ok(())
     }
 
     async fn execute_chapter_batch_job(
@@ -1222,12 +1336,22 @@ impl CreationAgentService {
     ) -> AppResult<()> {
         let payload = serde_json::to_value(event)
             .map_err(|err| AppError::internal(format!("任务事件序列化失败: {err}")))?;
+        self.insert_agent_job_event_payload(job_id, batch_event_type(event), payload)
+            .await
+    }
+
+    async fn insert_agent_job_event_payload(
+        &self,
+        job_id: i32,
+        event_type: &str,
+        payload: Value,
+    ) -> AppResult<()> {
         sqlx::query(
             r#"INSERT INTO agent_job_events (job_id, event_type, payload)
                VALUES ($1, $2, $3)"#,
         )
         .bind(job_id)
-        .bind(batch_event_type(event))
+        .bind(event_type)
         .bind(payload)
         .execute(&self.db)
         .await?;
@@ -3229,6 +3353,34 @@ fn normalize_stages(stages: Option<Vec<CreationStage>>) -> AppResult<Vec<Creatio
     Ok(stages)
 }
 
+fn validate_bootstrap_stages(stages: &[CreationStage]) -> AppResult<()> {
+    if let Some(stage) = stages.iter().find(|stage| !is_bootstrap_stage(**stage)) {
+        return Err(AppError::bad_request(format!(
+            "{} 阶段需要使用章节专用接口或章节批处理执行",
+            stage.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn is_bootstrap_stage(stage: CreationStage) -> bool {
+    matches!(
+        stage,
+        CreationStage::Novel
+            | CreationStage::World
+            | CreationStage::Cast
+            | CreationStage::Locations
+            | CreationStage::Items
+            | CreationStage::Outline
+            | CreationStage::PlotPoints
+            | CreationStage::Foreshadowings
+    )
+}
+
+fn count_unique_stages(stages: &[CreationStage]) -> usize {
+    stages.iter().copied().collect::<HashSet<_>>().len()
+}
+
 fn normalize_chapter_count(requested: Option<i32>, novel_total: i32) -> i32 {
     requested.unwrap_or(novel_total).clamp(1, 200)
 }
@@ -4127,6 +4279,26 @@ mod tests {
             validate_batch_request(&req),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn rejects_chapter_stages_in_bootstrap_run() {
+        assert!(matches!(
+            validate_bootstrap_stages(&[CreationStage::Novel, CreationStage::ChapterDraft]),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn counts_unique_bootstrap_stages_for_job_progress() {
+        let stages = vec![
+            CreationStage::Novel,
+            CreationStage::World,
+            CreationStage::Novel,
+            CreationStage::Outline,
+        ];
+
+        assert_eq!(count_unique_stages(&stages), 3);
     }
 
     #[test]

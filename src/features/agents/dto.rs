@@ -68,7 +68,7 @@ pub fn default_bootstrap_stages() -> Vec<CreationStage> {
     ]
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunCreationRequest {
     pub stages: Option<Vec<CreationStage>>,
     pub chapter_count: Option<i32>,
