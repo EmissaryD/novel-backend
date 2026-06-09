@@ -271,6 +271,27 @@ pub struct NovelRevisionTask {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecuteNovelRevisionPlanRequest {
+    pub tasks: Vec<NovelRevisionTask>,
+    pub continue_on_error: Option<bool>,
+    pub state_update_after_revision: Option<bool>,
+    pub target_words: Option<i32>,
+    pub revision_focus: Option<Vec<String>>,
+    pub revision_extra_instructions: Option<String>,
+    pub state_extra_instructions: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExecuteNovelRevisionPlanResponse {
+    pub novel_id: i32,
+    pub planned_chapters: usize,
+    pub task_count: usize,
+    pub completed_steps: u32,
+    pub failed_steps: u32,
+    pub chapters: Vec<BatchChapterResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChapterQaIssue {
     pub category: String,
     pub severity: String,

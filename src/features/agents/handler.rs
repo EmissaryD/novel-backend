@@ -19,7 +19,8 @@ use crate::{
 
 use super::dto::{
     AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse, ChapterStateUpdateResponse,
-    CreationPlanResponse, CreationRunResponse, DraftChapterRequest, ExportNovelQuery,
+    CreationPlanResponse, CreationRunResponse, DraftChapterRequest,
+    ExecuteNovelRevisionPlanRequest, ExecuteNovelRevisionPlanResponse, ExportNovelQuery,
     ExportNovelResponse, PlanNovelRevisionRequest, PlanNovelRevisionResponse, QaNovelRequest,
     QaNovelResponse, ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
     RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
@@ -87,6 +88,19 @@ pub async fn plan_novel_revision(
         .plan_novel_revision(current_user.user_id, novel_id, payload)
         .await?;
     Ok(Json(ApiResponse::success("整书修订计划已生成", result)))
+}
+
+pub async fn execute_revision_plan(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path(novel_id): Path<i32>,
+    Json(payload): Json<ExecuteNovelRevisionPlanRequest>,
+) -> AppResult<Json<ApiResponse<ExecuteNovelRevisionPlanResponse>>> {
+    let result = state
+        .creation_agents
+        .execute_revision_plan(current_user.user_id, novel_id, payload)
+        .await?;
+    Ok(Json(ApiResponse::success("整书修订计划已执行", result)))
 }
 
 pub async fn draft_chapter(
@@ -188,6 +202,19 @@ pub async fn create_revision_plan_job(
         .create_revision_plan_job(current_user.user_id, novel_id, payload)
         .await?;
     Ok(Json(ApiResponse::success("整书修订计划任务已创建", result)))
+}
+
+pub async fn create_revision_run_job(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path(novel_id): Path<i32>,
+    Json(payload): Json<ExecuteNovelRevisionPlanRequest>,
+) -> AppResult<Json<ApiResponse<AgentJobResponse>>> {
+    let result = state
+        .creation_agents
+        .create_revision_run_job(current_user.user_id, novel_id, payload)
+        .await?;
+    Ok(Json(ApiResponse::success("整书修订执行任务已创建", result)))
 }
 
 pub async fn list_jobs(

@@ -896,6 +896,32 @@ Authorization: Bearer {{accessToken}}
   "extra_instructions": "输出可直接拆分给单章修订接口的任务。"
 }
 
+### 执行整书修订计划（按任务逐章修订正文）
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/revision-plan/run
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "tasks": [
+    {
+      "chapter_index": 8,
+      "priority": "high",
+      "category": "foreshadowing",
+      "problem": "青铜钥匙伏笔缺少后续承接。",
+      "revision_goal": "补强钥匙和禁库之间的因果承诺，为后文回收留下明确线索。",
+      "constraints": ["保留第 8 章核心事件", "不要提前揭露禁库真相"],
+      "depends_on_chapters": [18, 19]
+    }
+  ],
+  "continue_on_error": false,
+  "state_update_after_revision": true,
+  "target_words": 3000,
+  "revision_focus": ["伏笔回收", "连续性"],
+  "revision_extra_instructions": "只改动完成任务所需段落，保持原章节语气。",
+  "state_extra_instructions": "只回写修订后正文中明确成立的事实。"
+}
+
 ### 创建后台整书修订计划任务
 # @name createRevisionPlanJob
 POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/revision-plan
@@ -911,6 +937,47 @@ Authorization: Bearer {{accessToken}}
   "focus": ["伏笔回收", "人物动机", "物品状态"],
   "extra_instructions": "输出可直接拆分给单章修订接口的任务。"
 }
+
+### 创建后台整书修订执行任务
+# @name createRevisionRunJob
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/revision-run
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "tasks": [
+    {
+      "chapter_index": 8,
+      "priority": "high",
+      "category": "foreshadowing",
+      "problem": "青铜钥匙伏笔缺少后续承接。",
+      "revision_goal": "补强钥匙和禁库之间的因果承诺，为后文回收留下明确线索。",
+      "constraints": ["保留第 8 章核心事件", "不要提前揭露禁库真相"],
+      "depends_on_chapters": [18, 19]
+    }
+  ],
+  "continue_on_error": true,
+  "state_update_after_revision": true,
+  "target_words": 3000,
+  "revision_focus": ["伏笔回收", "连续性"],
+  "revision_extra_instructions": "只改动完成任务所需段落，保持原章节语气。",
+  "state_extra_instructions": "只回写修订后正文中明确成立的事实。"
+}
+
+###
+
+@revisionRunJobId = {{createRevisionRunJob.response.body.$.data.id}}
+
+### 查询后台整书修订执行任务
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{revisionRunJobId}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 查询后台整书修订执行任务事件
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{revisionRunJobId}}/events?after_event_id=0&limit=100
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
 
 ### 创建后台整书 QA 任务
 # @name createNovelQaJob

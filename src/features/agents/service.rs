@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -18,8 +18,9 @@ use crate::{
             AgentJobsQuery, AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult,
             BatchChapterStep, BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse,
             CreationPlanResponse, CreationPlanStage, CreationRunResponse, CreationStage,
-            DraftChapterRequest, DraftChapterResponse, ExportNovelQuery, ExportNovelResponse,
-            NovelQaIssue, NovelRevisionTask, PlanNovelRevisionRequest, PlanNovelRevisionResponse,
+            DraftChapterRequest, DraftChapterResponse, ExecuteNovelRevisionPlanRequest,
+            ExecuteNovelRevisionPlanResponse, ExportNovelQuery, ExportNovelResponse, NovelQaIssue,
+            NovelRevisionTask, PlanNovelRevisionRequest, PlanNovelRevisionResponse,
             QaChapterRequest, QaChapterResponse, QaNovelRequest, QaNovelResponse,
             ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
             RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
@@ -453,6 +454,37 @@ impl CreationAgentService {
                 }),
             tasks,
             generation_log_id: log_id,
+        })
+    }
+
+    pub async fn execute_revision_plan(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: ExecuteNovelRevisionPlanRequest,
+    ) -> AppResult<ExecuteNovelRevisionPlanResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        let grouped_tasks = group_revision_tasks_by_chapter(&req.tasks)?;
+
+        let mut chapters = Vec::new();
+        for (chapter_index, tasks) in &grouped_tasks {
+            let (chapter_result, should_continue) = self
+                .run_revision_plan_chapter(user_id, novel_id, *chapter_index, tasks, &req)
+                .await;
+            chapters.push(chapter_result);
+            if !should_continue {
+                break;
+            }
+        }
+
+        let (completed_steps, failed_steps) = count_batch_steps(&chapters);
+        Ok(ExecuteNovelRevisionPlanResponse {
+            novel_id,
+            planned_chapters: grouped_tasks.len(),
+            task_count: grouped_tasks.values().map(Vec::len).sum(),
+            completed_steps,
+            failed_steps,
+            chapters,
         })
     }
 
@@ -1138,6 +1170,65 @@ impl CreationAgentService {
         Ok(job.into())
     }
 
+    pub async fn create_revision_run_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: ExecuteNovelRevisionPlanRequest,
+    ) -> AppResult<AgentJobResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        let grouped_tasks = group_revision_tasks_by_chapter(&req.tasks)?;
+        let progress_total = estimate_revision_run_total_steps(grouped_tasks.len(), &req).max(1);
+        let request_payload = serde_json::to_value(&req)
+            .map_err(|err| AppError::internal(format!("任务请求序列化失败: {err}")))?;
+        let job = sqlx::query_as::<_, AgentJobRow>(
+            r#"INSERT INTO agent_jobs
+               (novel_id, user_id, job_type, status, progress_completed, progress_total, request_payload)
+               VALUES ($1, $2, 'revision_run', 'queued', 0, $3, $4)
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(user_id)
+        .bind(progress_total)
+        .bind(request_payload)
+        .fetch_one(&self.db)
+        .await?;
+
+        let job_id = job.id;
+        let service = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = service
+                .execute_revision_run_job(job_id, user_id, novel_id, req)
+                .await
+            {
+                let message = err.to_string();
+                tracing::error!(job_id, error = %message, "agent job failed");
+                if service
+                    .finish_agent_job_if_cancel_requested(job_id, None)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let _ = service
+                    .insert_agent_job_event_payload(
+                        job_id,
+                        "error",
+                        json!({
+                            "type": "error",
+                            "message": message,
+                        }),
+                    )
+                    .await;
+                let _ = service
+                    .finish_agent_job(job_id, "failed", None, Some(&message))
+                    .await;
+            }
+        });
+
+        Ok(job.into())
+    }
+
     pub async fn get_job(
         &self,
         user_id: Uuid,
@@ -1250,6 +1341,13 @@ impl CreationAgentService {
                         })?;
                 self.create_revision_plan_job(user_id, novel_id, req)
                     .await?
+            }
+            "revision_run" => {
+                let req = serde_json::from_value::<ExecuteNovelRevisionPlanRequest>(
+                    job.request_payload.clone(),
+                )
+                .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
+                self.create_revision_run_job(user_id, novel_id, req).await?
             }
             _ => return Err(AppError::bad_request("未知任务类型，无法重试")),
         };
@@ -1549,6 +1647,143 @@ impl CreationAgentService {
         Ok(())
     }
 
+    async fn execute_revision_run_job(
+        &self,
+        job_id: i32,
+        user_id: Uuid,
+        novel_id: i32,
+        req: ExecuteNovelRevisionPlanRequest,
+    ) -> AppResult<()> {
+        if !self.mark_agent_job_running(job_id).await? {
+            return Ok(());
+        }
+
+        let grouped_tasks = group_revision_tasks_by_chapter(&req.tasks)?;
+        let task_count = grouped_tasks.values().map(Vec::len).sum::<usize>();
+        self.insert_agent_job_event_payload(
+            job_id,
+            "started",
+            json!({
+                "type": "started",
+                "novel_id": novel_id,
+                "planned_chapters": grouped_tasks.len(),
+                "task_count": task_count,
+                "chapter_indexes": grouped_tasks.keys().copied().collect::<Vec<_>>(),
+                "state_update_after_revision": req.state_update_after_revision.unwrap_or(false),
+            }),
+        )
+        .await?;
+
+        let mut chapters = Vec::new();
+        let mut completed_steps = 0;
+        let mut failed_steps = 0;
+        let mut processed_steps = 0;
+
+        for (chapter_index, tasks) in &grouped_tasks {
+            if self
+                .finish_agent_job_if_cancel_requested(job_id, None)
+                .await?
+            {
+                return Ok(());
+            }
+
+            self.insert_agent_job_event(
+                job_id,
+                &BatchChapterEvent::ChapterStarted {
+                    chapter_index: *chapter_index,
+                },
+            )
+            .await?;
+
+            let (chapter_result, should_continue) = self
+                .run_revision_plan_chapter(user_id, novel_id, *chapter_index, tasks, &req)
+                .await;
+
+            for result in &chapter_result.steps {
+                if result.status == "succeeded" {
+                    completed_steps += 1;
+                } else if result.status == "failed" {
+                    failed_steps += 1;
+                    self.insert_agent_job_event(
+                        job_id,
+                        &BatchChapterEvent::Error {
+                            chapter_index: Some(chapter_result.chapter_index),
+                            step: Some(result.step),
+                            message: result.message.clone(),
+                        },
+                    )
+                    .await?;
+                }
+
+                processed_steps += 1;
+                self.update_agent_job_progress(job_id, processed_steps)
+                    .await?;
+                self.insert_agent_job_event(
+                    job_id,
+                    &BatchChapterEvent::StepFinished {
+                        chapter_index: chapter_result.chapter_index,
+                        result: result.clone(),
+                    },
+                )
+                .await?;
+            }
+
+            self.insert_agent_job_event(
+                job_id,
+                &BatchChapterEvent::ChapterFinished {
+                    chapter_index: chapter_result.chapter_index,
+                    steps: chapter_result.steps.clone(),
+                },
+            )
+            .await?;
+            chapters.push(chapter_result);
+
+            if !should_continue {
+                break;
+            }
+        }
+
+        let response = ExecuteNovelRevisionPlanResponse {
+            novel_id,
+            planned_chapters: grouped_tasks.len(),
+            task_count,
+            completed_steps,
+            failed_steps,
+            chapters,
+        };
+        let result_payload = serde_json::to_value(&response)
+            .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
+
+        if self
+            .finish_agent_job_if_cancel_requested(job_id, Some(result_payload.clone()))
+            .await?
+        {
+            return Ok(());
+        }
+
+        self.insert_agent_job_event(
+            job_id,
+            &BatchChapterEvent::Finished {
+                completed_steps,
+                failed_steps,
+            },
+        )
+        .await?;
+
+        let status = if failed_steps == 0 {
+            "succeeded"
+        } else if req.continue_on_error.unwrap_or(false) {
+            "completed_with_errors"
+        } else {
+            "failed"
+        };
+        let error_message = (failed_steps > 0).then_some("整书修订执行存在失败步骤");
+        self.finish_agent_job(job_id, status, Some(result_payload), error_message)
+            .await?;
+
+        Ok(())
+    }
+
     async fn execute_chapter_batch_job(
         &self,
         job_id: i32,
@@ -1838,6 +2073,91 @@ impl CreationAgentService {
                 .await;
             let should_continue = result.status != "failed" || continue_on_error;
             steps.push(result);
+            if !should_continue {
+                return (
+                    BatchChapterResult {
+                        chapter_index,
+                        steps,
+                    },
+                    false,
+                );
+            }
+        }
+
+        (
+            BatchChapterResult {
+                chapter_index,
+                steps,
+            },
+            true,
+        )
+    }
+
+    async fn run_revision_plan_chapter(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        chapter_index: i32,
+        tasks: &[NovelRevisionTask],
+        req: &ExecuteNovelRevisionPlanRequest,
+    ) -> (BatchChapterResult, bool) {
+        let mut steps = Vec::new();
+        let continue_on_error = req.continue_on_error.unwrap_or(false);
+
+        let revision_result = match self
+            .revise_chapter(
+                user_id,
+                novel_id,
+                chapter_index,
+                ReviseChapterRequest {
+                    focus: Some(revision_plan_focus(tasks, req.revision_focus.as_ref())),
+                    extra_instructions: Some(format_revision_plan_extra_instructions(
+                        tasks,
+                        req.revision_extra_instructions.as_deref(),
+                    )),
+                    target_words: req.target_words,
+                },
+            )
+            .await
+        {
+            Ok(response) => BatchStepResult {
+                step: BatchChapterStep::Revise,
+                status: "succeeded".to_string(),
+                message: format!("按修订计划完成 {} 个任务", tasks.len()),
+                chapter_id: Some(response.chapter_id),
+                version: Some(response.version),
+                generation_log_id: response.generation_log_id,
+            },
+            Err(err) => failed_batch_step(BatchChapterStep::Revise, err),
+        };
+        let revision_succeeded = revision_result.status == "succeeded";
+        let should_continue = revision_succeeded || continue_on_error;
+        steps.push(revision_result);
+        if !should_continue {
+            return (
+                BatchChapterResult {
+                    chapter_index,
+                    steps,
+                },
+                false,
+            );
+        }
+
+        if revision_succeeded && req.state_update_after_revision.unwrap_or(false) {
+            let state_result = self
+                .run_batch_state_update(
+                    user_id,
+                    novel_id,
+                    chapter_index,
+                    BatchChapterStep::StateUpdateAfterRevision,
+                    Some(format_revision_plan_state_extra_instructions(
+                        tasks,
+                        req.state_extra_instructions.as_deref(),
+                    )),
+                )
+                .await;
+            let should_continue = state_result.status != "failed" || continue_on_error;
+            steps.push(state_result);
             if !should_continue {
                 return (
                     BatchChapterResult {
@@ -4338,6 +4658,154 @@ fn normalize_revision_category(category: Option<&str>) -> String {
     }
 }
 
+fn group_revision_tasks_by_chapter(
+    tasks: &[NovelRevisionTask],
+) -> AppResult<BTreeMap<i32, Vec<NovelRevisionTask>>> {
+    if tasks.is_empty() {
+        return Err(AppError::bad_request("至少需要提供一个修订任务"));
+    }
+    if tasks.len() > 200 {
+        return Err(AppError::bad_request("单次最多执行 200 个修订任务"));
+    }
+
+    let mut grouped = BTreeMap::<i32, Vec<NovelRevisionTask>>::new();
+    for task in tasks {
+        let task = normalize_revision_task(task)?;
+        grouped.entry(task.chapter_index).or_default().push(task);
+    }
+    if grouped.len() > 100 {
+        return Err(AppError::bad_request("单次最多修订 100 章"));
+    }
+    Ok(grouped)
+}
+
+fn normalize_revision_task(task: &NovelRevisionTask) -> AppResult<NovelRevisionTask> {
+    if task.chapter_index < 1 {
+        return Err(AppError::bad_request("修订任务章节序号必须大于 0"));
+    }
+    let problem = clean_str(&task.problem)
+        .ok_or_else(|| AppError::bad_request("修订任务 problem 不能为空"))?
+        .to_string();
+    let revision_goal = clean_str(&task.revision_goal)
+        .ok_or_else(|| AppError::bad_request("修订任务 revision_goal 不能为空"))?
+        .to_string();
+    let mut constraints = Vec::new();
+    for constraint in &task.constraints {
+        if let Some(value) = clean_str(constraint).map(str::to_string) {
+            if !constraints.contains(&value) {
+                constraints.push(value);
+            }
+        }
+    }
+    let mut depends_on_chapters = Vec::new();
+    for chapter_index in &task.depends_on_chapters {
+        if *chapter_index > 0 && !depends_on_chapters.contains(chapter_index) {
+            depends_on_chapters.push(*chapter_index);
+        }
+    }
+
+    Ok(NovelRevisionTask {
+        chapter_index: task.chapter_index,
+        priority: normalize_revision_priority(Some(&task.priority)).to_string(),
+        category: normalize_revision_category(Some(&task.category)),
+        problem,
+        revision_goal,
+        constraints,
+        depends_on_chapters,
+    })
+}
+
+fn revision_plan_focus(
+    tasks: &[NovelRevisionTask],
+    requested_focus: Option<&Vec<String>>,
+) -> Vec<String> {
+    let mut focus = Vec::new();
+    if let Some(requested_focus) = requested_focus {
+        for item in requested_focus {
+            push_unique_clean(&mut focus, item);
+        }
+    }
+    for task in tasks {
+        push_unique_clean(&mut focus, &task.category);
+    }
+    if focus.is_empty() {
+        focus.push("整书修订计划".to_string());
+    }
+    focus
+}
+
+fn format_revision_plan_extra_instructions(
+    tasks: &[NovelRevisionTask],
+    extra_instructions: Option<&str>,
+) -> String {
+    let mut sections = Vec::new();
+    if let Some(extra) = extra_instructions.and_then(clean_str) {
+        sections.push(format!("全局额外要求：{}", compact_single_line(extra)));
+    }
+    sections.push(format!(
+        "请按以下整书修订计划修订本章；一次性解决本章列出的全部任务，不要改动无关情节。\n{}",
+        format_revision_task_list(tasks)
+    ));
+    sections.join("\n\n")
+}
+
+fn format_revision_plan_state_extra_instructions(
+    tasks: &[NovelRevisionTask],
+    extra_instructions: Option<&str>,
+) -> String {
+    let mut sections = Vec::new();
+    if let Some(extra) = extra_instructions.and_then(clean_str) {
+        sections.push(format!("全局额外要求：{}", compact_single_line(extra)));
+    }
+    sections.push(format!(
+        "本章刚按以下修订任务完成改写，请只回写修订后正文中已经成立的事实变化。\n{}",
+        format_revision_task_list(tasks)
+    ));
+    sections.join("\n\n")
+}
+
+fn format_revision_task_list(tasks: &[NovelRevisionTask]) -> String {
+    tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| {
+            let constraints = if task.constraints.is_empty() {
+                "无".to_string()
+            } else {
+                task.constraints.join("；")
+            };
+            let depends_on_chapters = if task.depends_on_chapters.is_empty() {
+                "无".to_string()
+            } else {
+                task.depends_on_chapters
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            };
+            format!(
+                "{}. [{} / {}] 问题：{}；目标：{}；约束：{}；关联章节：{}",
+                index + 1,
+                task.priority,
+                task.category,
+                compact_single_line(&task.problem),
+                compact_single_line(&task.revision_goal),
+                constraints,
+                depends_on_chapters
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn push_unique_clean(values: &mut Vec<String>, value: &str) {
+    if let Some(value) = clean_str(value).map(str::to_string) {
+        if !values.contains(&value) {
+            values.push(value);
+        }
+    }
+}
+
 fn count_batch_steps(chapters: &[BatchChapterResult]) -> (u32, u32) {
     let mut completed_steps = 0;
     let mut failed_steps = 0;
@@ -4372,6 +4840,17 @@ fn estimate_batch_total_steps(req: &RunChapterBatchRequest) -> i32 {
         steps_per_chapter += 1;
     }
     chapter_count * steps_per_chapter
+}
+
+fn estimate_revision_run_total_steps(
+    chapter_count: usize,
+    req: &ExecuteNovelRevisionPlanRequest,
+) -> i32 {
+    let mut steps_per_chapter = 1;
+    if req.state_update_after_revision.unwrap_or(false) {
+        steps_per_chapter += 1;
+    }
+    chapter_count as i32 * steps_per_chapter
 }
 
 fn cancellable_agent_job_target_status(status: &str) -> Option<&'static str> {
@@ -5573,6 +6052,30 @@ mod tests {
         }
     }
 
+    fn revision_task(chapter_index: i32, problem: &str, revision_goal: &str) -> NovelRevisionTask {
+        NovelRevisionTask {
+            chapter_index,
+            priority: "high".to_string(),
+            category: "continuity".to_string(),
+            problem: problem.to_string(),
+            revision_goal: revision_goal.to_string(),
+            constraints: Vec::new(),
+            depends_on_chapters: Vec::new(),
+        }
+    }
+
+    fn revision_run_request() -> ExecuteNovelRevisionPlanRequest {
+        ExecuteNovelRevisionPlanRequest {
+            tasks: vec![revision_task(1, "问题", "目标")],
+            continue_on_error: None,
+            state_update_after_revision: None,
+            target_words: None,
+            revision_focus: None,
+            revision_extra_instructions: None,
+            state_extra_instructions: None,
+        }
+    }
+
     fn export_test_novel() -> Novel {
         Novel {
             id: 1,
@@ -5638,6 +6141,15 @@ mod tests {
         req.revise = Some(true);
         req.state_update_after_revision = Some(true);
         assert_eq!(estimate_batch_total_steps(&req), 20);
+    }
+
+    #[test]
+    fn estimates_revision_run_progress_steps() {
+        let mut req = revision_run_request();
+        assert_eq!(estimate_revision_run_total_steps(3, &req), 3);
+
+        req.state_update_after_revision = Some(true);
+        assert_eq!(estimate_revision_run_total_steps(3, &req), 6);
     }
 
     #[test]
@@ -5786,6 +6298,55 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn groups_revision_run_tasks_by_chapter() {
+        let mut first = revision_task(3, "  物品状态冲突  ", "明确当前持有人");
+        first.priority = "BLOCKER".to_string();
+        first.category = "item state".to_string();
+        first.constraints = vec![
+            " 保留伏笔 ".to_string(),
+            "保留伏笔".to_string(),
+            " ".to_string(),
+        ];
+        first.depends_on_chapters = vec![1, 1, 0, -1];
+        let tasks = vec![
+            first,
+            revision_task(1, "动机不足", "补足行动理由"),
+            revision_task(3, "节奏拖沓", "压缩重复信息"),
+        ];
+
+        let grouped = group_revision_tasks_by_chapter(&tasks).expect("tasks should be valid");
+
+        assert_eq!(grouped.keys().copied().collect::<Vec<_>>(), vec![1, 3]);
+        let chapter_three = grouped.get(&3).expect("chapter 3 should exist");
+        assert_eq!(chapter_three.len(), 2);
+        assert_eq!(chapter_three[0].priority, "critical");
+        assert_eq!(chapter_three[0].category, "item_state");
+        assert_eq!(chapter_three[0].problem, "物品状态冲突");
+        assert_eq!(chapter_three[0].constraints, vec!["保留伏笔"]);
+        assert_eq!(chapter_three[0].depends_on_chapters, vec![1]);
+    }
+
+    #[test]
+    fn rejects_invalid_revision_run_tasks() {
+        assert!(matches!(
+            group_revision_tasks_by_chapter(&[]),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            group_revision_tasks_by_chapter(&[revision_task(0, "问题", "目标")]),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            group_revision_tasks_by_chapter(&[revision_task(1, " ", "目标")]),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            group_revision_tasks_by_chapter(&[revision_task(1, "问题", " ")]),
+            Err(AppError::BadRequest(_))
+        ));
     }
 
     #[test]

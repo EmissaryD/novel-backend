@@ -20,6 +20,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/export", get(handler::export_novel))
         .route("/qa", post(handler::qa_novel))
         .route("/revision-plan", post(handler::plan_novel_revision))
+        .route("/revision-plan/run", post(handler::execute_revision_plan))
         .route("/chapters/batch", post(handler::run_chapter_batch))
         .route(
             "/chapters/batch/stream",
@@ -36,6 +37,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/jobs/revision-plan",
             post(handler::create_revision_plan_job),
         )
+        .route("/jobs/revision-run", post(handler::create_revision_run_job))
         .route("/jobs/{job_id}/cancel", post(handler::cancel_job))
         .route("/jobs/{job_id}/retry", post(handler::retry_job))
         .route("/jobs/{job_id}", get(handler::get_job))
