@@ -142,12 +142,14 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | GET | `/api/v1/novels/{novel_id}/agents/creation/plan` | 获取创作流程、依赖和人工确认点 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/run` | 生成并落库作品定位、世界设定、人物势力、地点、物品、章节纲、剧情点、伏笔 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/qa` | 对已生成章节进行整书连续性、伏笔、人物、物品和节奏 QA |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/revision-plan` | 基于整书 QA 和章节样本生成逐章修订任务计划，不直接改写正文 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/export` | 按章节范围汇编已生成章节，导出 `markdown` 或 `plain_text` 内容，可附带章节元数据 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch` | 批量执行章节草稿、QA、状态回写、修订等流水线步骤 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/batch/stream` | 以 SSE 输出批量章节流水线进度 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/creation-run` | 创建可查询的后台基础创作任务 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/chapter-batch` | 创建可查询的后台章节批处理任务 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/novel-qa` | 创建可查询的后台整书 QA 任务 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/revision-plan` | 创建可查询的后台整书修订计划任务 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs` | 分页查询后台任务，可按 `job_type`、`status` 过滤 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}` | 查询后台任务状态、进度和结果 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/cancel` | 取消排队中或运行中的后台任务 |

@@ -870,6 +870,48 @@ Authorization: Bearer {{accessToken}}
   "extra_instructions": "优先指出会影响主线理解的问题。"
 }
 
+### 整书修订计划（只生成任务，不直接改写章节）
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/revision-plan
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "start_chapter_index": 1,
+  "end_chapter_index": 30,
+  "max_chapters": 30,
+  "qa_summary": "可粘贴整书 QA 摘要；未提供时会仅依据 story bible 与章节样本规划。",
+  "qa_issues": [
+    {
+      "category": "foreshadowing",
+      "severity": "major",
+      "message": "第 8 章埋下的钥匙伏笔在后续章节没有回收路径。",
+      "chapter_index": 8,
+      "related_entity": "青铜钥匙",
+      "evidence": "第 8 章明确写到钥匙会开启禁库。",
+      "suggestion": "在第 18-20 章安排钥匙用途或删除该承诺。"
+    }
+  ],
+  "focus": ["伏笔回收", "人物动机", "物品状态"],
+  "extra_instructions": "输出可直接拆分给单章修订接口的任务。"
+}
+
+### 创建后台整书修订计划任务
+# @name createRevisionPlanJob
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/revision-plan
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "start_chapter_index": 1,
+  "end_chapter_index": 30,
+  "max_chapters": 30,
+  "qa_summary": "可粘贴整书 QA 摘要；未提供时会仅依据 story bible 与章节样本规划。",
+  "focus": ["伏笔回收", "人物动机", "物品状态"],
+  "extra_instructions": "输出可直接拆分给单章修订接口的任务。"
+}
+
 ### 创建后台整书 QA 任务
 # @name createNovelQaJob
 POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/novel-qa

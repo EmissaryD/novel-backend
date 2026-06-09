@@ -19,7 +19,8 @@ use crate::{
             BatchChapterStep, BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse,
             CreationPlanResponse, CreationPlanStage, CreationRunResponse, CreationStage,
             DraftChapterRequest, DraftChapterResponse, ExportNovelQuery, ExportNovelResponse,
-            NovelQaIssue, QaChapterRequest, QaChapterResponse, QaNovelRequest, QaNovelResponse,
+            NovelQaIssue, NovelRevisionTask, PlanNovelRevisionRequest, PlanNovelRevisionResponse,
+            QaChapterRequest, QaChapterResponse, QaNovelRequest, QaNovelResponse,
             ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
             RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
             default_bootstrap_stages,
@@ -388,6 +389,69 @@ impl CreationAgentService {
                 .into_iter()
                 .filter_map(|value| clean_str(&value).map(str::to_string))
                 .collect(),
+            generation_log_id: log_id,
+        })
+    }
+
+    pub async fn plan_novel_revision(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: PlanNovelRevisionRequest,
+    ) -> AppResult<PlanNovelRevisionResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        validate_chapter_index_range(req.start_chapter_index, req.end_chapter_index)?;
+        let max_chapters = req.max_chapters.unwrap_or(80).clamp(1, 120);
+
+        let chapters = self
+            .load_novel_qa_chapters(
+                novel_id,
+                req.start_chapter_index,
+                req.end_chapter_index,
+                max_chapters,
+            )
+            .await?;
+        if chapters.is_empty() {
+            return Err(AppError::bad_request("没有可规划修订的章节正文"));
+        }
+
+        let context = self.load_context(novel_id, None).await?;
+        let prompt = build_novel_revision_plan_prompt(&context, &chapters, &req);
+        let (plan, log_id) = self
+            .generate_json::<NovelRevisionPlanPackage>(
+                novel_id,
+                None,
+                None,
+                "agent.creation.revision_plan",
+                prompt,
+                0.25,
+                6000,
+            )
+            .await?;
+        let chapter_indexes = chapters
+            .iter()
+            .map(|chapter| chapter.chapter_index)
+            .collect::<HashSet<_>>();
+        let tasks = plan
+            .tasks
+            .into_iter()
+            .filter_map(|spec| novel_revision_task_from_spec(spec, &chapter_indexes))
+            .collect::<Vec<_>>();
+
+        Ok(PlanNovelRevisionResponse {
+            novel_id,
+            planned_chapters: chapters.len(),
+            summary: plan
+                .summary
+                .and_then(|value| clean_str(&value).map(str::to_string))
+                .unwrap_or_else(|| {
+                    if tasks.is_empty() {
+                        "AI 未返回有效修订任务".to_string()
+                    } else {
+                        "整书修订计划已生成".to_string()
+                    }
+                }),
+            tasks,
             generation_log_id: log_id,
         })
     }
@@ -1003,6 +1067,77 @@ impl CreationAgentService {
         Ok(job.into())
     }
 
+    pub async fn create_revision_plan_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: PlanNovelRevisionRequest,
+    ) -> AppResult<AgentJobResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        validate_chapter_index_range(req.start_chapter_index, req.end_chapter_index)?;
+        let max_chapters = req.max_chapters.unwrap_or(80).clamp(1, 120);
+        if self
+            .load_novel_qa_chapters(
+                novel_id,
+                req.start_chapter_index,
+                req.end_chapter_index,
+                max_chapters,
+            )
+            .await?
+            .is_empty()
+        {
+            return Err(AppError::bad_request("没有可规划修订的章节正文"));
+        }
+
+        let request_payload = serde_json::to_value(&req)
+            .map_err(|err| AppError::internal(format!("任务请求序列化失败: {err}")))?;
+        let job = sqlx::query_as::<_, AgentJobRow>(
+            r#"INSERT INTO agent_jobs
+               (novel_id, user_id, job_type, status, progress_completed, progress_total, request_payload)
+               VALUES ($1, $2, 'revision_plan', 'queued', 0, 1, $3)
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(user_id)
+        .bind(request_payload)
+        .fetch_one(&self.db)
+        .await?;
+
+        let job_id = job.id;
+        let service = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = service
+                .execute_revision_plan_job(job_id, user_id, novel_id, req)
+                .await
+            {
+                let message = err.to_string();
+                tracing::error!(job_id, error = %message, "agent job failed");
+                if service
+                    .finish_agent_job_if_cancel_requested(job_id, None)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let _ = service
+                    .insert_agent_job_event_payload(
+                        job_id,
+                        "error",
+                        json!({
+                            "type": "error",
+                            "message": message,
+                        }),
+                    )
+                    .await;
+                let _ = service
+                    .finish_agent_job(job_id, "failed", None, Some(&message))
+                    .await;
+            }
+        });
+
+        Ok(job.into())
+    }
+
     pub async fn get_job(
         &self,
         user_id: Uuid,
@@ -1106,6 +1241,15 @@ impl CreationAgentService {
                 let req = serde_json::from_value::<QaNovelRequest>(job.request_payload.clone())
                     .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
                 self.create_novel_qa_job(user_id, novel_id, req).await?
+            }
+            "revision_plan" => {
+                let req =
+                    serde_json::from_value::<PlanNovelRevisionRequest>(job.request_payload.clone())
+                        .map_err(|err| {
+                            AppError::internal(format!("任务请求反序列化失败: {err}"))
+                        })?;
+                self.create_revision_plan_job(user_id, novel_id, req)
+                    .await?
             }
             _ => return Err(AppError::bad_request("未知任务类型，无法重试")),
         };
@@ -1335,6 +1479,65 @@ impl CreationAgentService {
                 "type": "finished",
                 "checked_chapters": result.checked_chapters,
                 "issues": result.issues.len(),
+                "generation_log_id": result.generation_log_id,
+            }),
+        )
+        .await?;
+
+        self.finish_agent_job(job_id, "succeeded", Some(result_payload), None)
+            .await?;
+
+        Ok(())
+    }
+
+    async fn execute_revision_plan_job(
+        &self,
+        job_id: i32,
+        user_id: Uuid,
+        novel_id: i32,
+        req: PlanNovelRevisionRequest,
+    ) -> AppResult<()> {
+        if !self.mark_agent_job_running(job_id).await? {
+            return Ok(());
+        }
+        self.insert_agent_job_event_payload(
+            job_id,
+            "started",
+            json!({
+                "type": "started",
+                "novel_id": novel_id,
+                "start_chapter_index": req.start_chapter_index,
+                "end_chapter_index": req.end_chapter_index,
+                "max_chapters": req.max_chapters,
+            }),
+        )
+        .await?;
+
+        if self
+            .finish_agent_job_if_cancel_requested(job_id, None)
+            .await?
+        {
+            return Ok(());
+        }
+
+        let result = self.plan_novel_revision(user_id, novel_id, req).await?;
+        self.update_agent_job_progress(job_id, 1).await?;
+        let result_payload = serde_json::to_value(&result)
+            .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
+        if self
+            .finish_agent_job_if_cancel_requested(job_id, Some(result_payload.clone()))
+            .await?
+        {
+            return Ok(());
+        }
+
+        self.insert_agent_job_event_payload(
+            job_id,
+            "finished",
+            json!({
+                "type": "finished",
+                "planned_chapters": result.planned_chapters,
+                "tasks": result.tasks.len(),
                 "generation_log_id": result.generation_log_id,
             }),
         )
@@ -3905,6 +4108,26 @@ struct NovelQaIssueSpec {
     suggestion: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct NovelRevisionPlanPackage {
+    summary: Option<String>,
+    #[serde(default)]
+    tasks: Vec<NovelRevisionTaskSpec>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct NovelRevisionTaskSpec {
+    chapter_index: Option<i32>,
+    priority: Option<String>,
+    category: Option<String>,
+    problem: Option<String>,
+    revision_goal: Option<String>,
+    #[serde(default)]
+    constraints: Vec<String>,
+    #[serde(default)]
+    depends_on_chapters: Vec<i32>,
+}
+
 fn normalize_stages(stages: Option<Vec<CreationStage>>) -> AppResult<Vec<CreationStage>> {
     let stages = stages.unwrap_or_else(default_bootstrap_stages);
     if stages.is_empty() {
@@ -4048,6 +4271,71 @@ fn novel_qa_issue_from_spec(spec: NovelQaIssueSpec) -> Option<NovelQaIssue> {
             .suggestion
             .and_then(|value| clean_str(&value).map(str::to_string)),
     })
+}
+
+fn novel_revision_task_from_spec(
+    spec: NovelRevisionTaskSpec,
+    allowed_chapter_indexes: &HashSet<i32>,
+) -> Option<NovelRevisionTask> {
+    let chapter_index = spec.chapter_index.filter(|value| {
+        *value > 0
+            && (allowed_chapter_indexes.is_empty() || allowed_chapter_indexes.contains(value))
+    })?;
+    let problem = spec.problem.as_deref().and_then(clean_str)?.to_string();
+    let revision_goal = spec
+        .revision_goal
+        .as_deref()
+        .and_then(clean_str)?
+        .to_string();
+    let mut depends_on_chapters = Vec::new();
+    for chapter_index in spec.depends_on_chapters {
+        if chapter_index > 0 && !depends_on_chapters.contains(&chapter_index) {
+            depends_on_chapters.push(chapter_index);
+        }
+    }
+
+    Some(NovelRevisionTask {
+        chapter_index,
+        priority: normalize_revision_priority(spec.priority.as_deref()).to_string(),
+        category: normalize_revision_category(spec.category.as_deref()).to_string(),
+        problem,
+        revision_goal,
+        constraints: spec
+            .constraints
+            .into_iter()
+            .filter_map(|value| clean_str(&value).map(str::to_string))
+            .collect(),
+        depends_on_chapters,
+    })
+}
+
+fn normalize_revision_priority(priority: Option<&str>) -> &'static str {
+    let Some(priority) = priority.and_then(clean_str) else {
+        return "medium";
+    };
+    match priority
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
+        "low" => "low",
+        "medium" | "normal" => "medium",
+        "high" => "high",
+        "critical" | "blocker" => "critical",
+        _ => "medium",
+    }
+}
+
+fn normalize_revision_category(category: Option<&str>) -> String {
+    let Some(category) = category.and_then(clean_str) else {
+        return "general".to_string();
+    };
+    let normalized = category.to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "continuity" | "motivation" | "item_state" | "plot" | "foreshadowing" | "timeline"
+        | "style" | "pacing" | "structure" => normalized,
+        _ => category.to_string(),
+    }
 }
 
 fn count_batch_steps(chapters: &[BatchChapterResult]) -> (u32, u32) {
@@ -4841,6 +5129,139 @@ fn build_novel_qa_prompt(
     )
 }
 
+fn build_novel_revision_plan_prompt(
+    context: &StoryContext,
+    chapters: &[Chapter],
+    req: &PlanNovelRevisionRequest,
+) -> String {
+    let focus = req
+        .focus
+        .clone()
+        .unwrap_or_else(|| {
+            vec![
+                "连续性修订".to_string(),
+                "人物动机补强".to_string(),
+                "物品状态校正".to_string(),
+                "剧情点推进".to_string(),
+                "伏笔回收".to_string(),
+                "时间线和因果".to_string(),
+                "节奏压缩".to_string(),
+                "文风统一".to_string(),
+            ]
+        })
+        .into_iter()
+        .filter_map(|item| clean_str(&item).map(str::to_string))
+        .collect::<Vec<_>>()
+        .join("、");
+    let chapter_scope = match (chapters.first(), chapters.last()) {
+        (Some(first), Some(last)) if first.chapter_index == last.chapter_index => {
+            format!("第 {} 章", first.chapter_index)
+        }
+        (Some(first), Some(last)) => {
+            format!(
+                "第 {} 章到第 {} 章",
+                first.chapter_index, last.chapter_index
+            )
+        }
+        _ => "无章节".to_string(),
+    };
+
+    format!(
+        r#"请基于整书 QA、story bible 和章节样本，生成逐章修订任务计划。
+
+范围：{chapter_scope}
+修订重点：{focus}
+额外要求：{extra}
+
+重要：本步骤只生成可审阅的修订任务，不要直接改写正文。
+
+小说资料：
+- 名称：{name}
+- 简介：{description}
+- 题材：{genre}
+- 主题：{topic}
+- 世界观：{worldview}
+- 总纲：{novel_outline}
+- 写作配置：{writing_config}
+- 蓝图：{blueprint}
+
+世界设定：
+{world_settings}
+
+人物：
+{characters}
+
+地点：
+{locations}
+
+物品：
+{items}
+
+剧情点：
+{plot_points}
+
+伏笔：
+{foreshadowings}
+
+已知 QA 结果：
+{qa_context}
+
+章节样本：
+{chapter_snapshots}
+
+请只返回 JSON：
+{{
+  "summary": "修订计划总体摘要，说明主要修订方向和优先级",
+  "tasks": [
+    {{
+      "chapter_index": 1,
+      "priority": "low/medium/high/critical",
+      "category": "continuity/motivation/item_state/plot/foreshadowing/timeline/style/pacing/structure",
+      "problem": "需要修订的具体问题",
+      "revision_goal": "本章修订后应达到的目标",
+      "constraints": ["必须保留的事实、伏笔、语气或情节边界"],
+      "depends_on_chapters": [1, 2]
+    }}
+  ]
+}}
+
+规则：
+- 只为范围内的章节输出任务，chapter_index 必须对应章节样本。
+- 每个任务必须能直接交给章节修订接口使用，problem 和 revision_goal 要具体、可执行。
+- critical 表示必须先修，否则会破坏主线、核心动机、关键物品状态或伏笔回收；high 表示影响明显；medium/low 表示局部优化。
+- depends_on_chapters 只填写该修订依赖或会影响的其他章节序号；没有依赖则返回空数组。
+- 如果某章没有必要修订，不要为了凑数输出任务。
+- 不要输出 JSON 之外的解释。"#,
+        chapter_scope = chapter_scope,
+        focus = if focus.is_empty() {
+            "综合整书修订".to_string()
+        } else {
+            focus
+        },
+        extra = req
+            .extra_instructions
+            .as_deref()
+            .and_then(clean_str)
+            .unwrap_or("无"),
+        name = context.novel.name,
+        description = context.novel.description.as_deref().unwrap_or("未设定"),
+        genre = context.novel.genre.as_deref().unwrap_or("未设定"),
+        topic = context.novel.topic.as_deref().unwrap_or("未设定"),
+        worldview = context.novel.worldview.as_deref().unwrap_or("未设定"),
+        novel_outline = context.novel.outline.as_deref().unwrap_or("未设定"),
+        writing_config = format_writing_config(context.writing_config.as_ref()),
+        blueprint = context.blueprint.as_deref().unwrap_or("未生成"),
+        world_settings = join_lines(&context.world_settings),
+        characters = join_lines(&context.characters),
+        locations = join_lines(&context.locations),
+        items = join_lines(&context.items),
+        plot_points = join_lines(&context.plot_points),
+        foreshadowings = join_lines(&context.foreshadowings),
+        qa_context = format_revision_qa_context(req),
+        chapter_snapshots = format_novel_qa_chapters(chapters),
+    )
+}
+
 fn build_revision_prompt(
     context: &StoryContext,
     chapter: &Chapter,
@@ -5007,6 +5428,59 @@ fn format_novel_qa_chapters(chapters: &[Chapter]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+fn format_revision_qa_context(req: &PlanNovelRevisionRequest) -> String {
+    let mut sections = Vec::new();
+
+    if let Some(summary) = req.qa_summary.as_deref().and_then(clean_str) {
+        sections.push(format!("QA 摘要：{}", compact_single_line(summary)));
+    }
+
+    if let Some(issues) = req.qa_issues.as_ref() {
+        let issue_lines = issues
+            .iter()
+            .filter_map(|issue| {
+                let message = clean_str(&issue.message)?;
+                let chapter = issue
+                    .chapter_index
+                    .map(|index| format!("第 {index} 章"))
+                    .unwrap_or_else(|| "全局".to_string());
+                let mut line = format!(
+                    "- [{severity}/{category}] {chapter}: {message}",
+                    severity = issue.severity,
+                    category = issue.category,
+                    chapter = chapter,
+                    message = compact_single_line(message),
+                );
+                if let Some(entity) = issue.related_entity.as_deref().and_then(clean_str) {
+                    line.push_str(&format!("；相关：{}", compact_single_line(entity)));
+                }
+                if let Some(evidence) = issue.evidence.as_deref().and_then(clean_str) {
+                    line.push_str(&format!(
+                        "；依据：{}",
+                        bounded_text_excerpt(&compact_single_line(evidence), 180)
+                    ));
+                }
+                if let Some(suggestion) = issue.suggestion.as_deref().and_then(clean_str) {
+                    line.push_str(&format!(
+                        "；建议：{}",
+                        bounded_text_excerpt(&compact_single_line(suggestion), 180)
+                    ));
+                }
+                Some(line)
+            })
+            .collect::<Vec<_>>();
+        if !issue_lines.is_empty() {
+            sections.push(format!("QA 问题：\n{}", issue_lines.join("\n")));
+        }
+    }
+
+    if sections.is_empty() {
+        "未提供，可仅依据 story bible 与章节样本规划。".to_string()
+    } else {
+        sections.join("\n\n")
+    }
 }
 
 fn bounded_text_excerpt(text: &str, max_chars: usize) -> String {
@@ -5245,6 +5719,73 @@ mod tests {
             validate_chapter_index_range(Some(2), Some(1)),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn normalizes_novel_revision_tasks() {
+        let allowed = [2].into_iter().collect::<HashSet<_>>();
+        let task = novel_revision_task_from_spec(
+            NovelRevisionTaskSpec {
+                chapter_index: Some(2),
+                priority: Some("BLOCKER".to_string()),
+                category: Some("item state".to_string()),
+                problem: Some(" 物品归属前后冲突 ".to_string()),
+                revision_goal: Some("明确物品在本章的持有人".to_string()),
+                constraints: vec![" 保留伏笔 ".to_string(), " ".to_string()],
+                depends_on_chapters: vec![1, 1, 0, -1],
+            },
+            &allowed,
+        )
+        .expect("valid task should be kept");
+
+        assert_eq!(task.chapter_index, 2);
+        assert_eq!(task.priority, "critical");
+        assert_eq!(task.category, "item_state");
+        assert_eq!(task.problem, "物品归属前后冲突");
+        assert_eq!(task.constraints, vec!["保留伏笔"]);
+        assert_eq!(task.depends_on_chapters, vec![1]);
+    }
+
+    #[test]
+    fn rejects_invalid_novel_revision_tasks() {
+        let allowed = [1].into_iter().collect::<HashSet<_>>();
+
+        assert!(
+            novel_revision_task_from_spec(
+                NovelRevisionTaskSpec {
+                    chapter_index: None,
+                    problem: Some("问题".to_string()),
+                    revision_goal: Some("目标".to_string()),
+                    ..Default::default()
+                },
+                &allowed,
+            )
+            .is_none()
+        );
+        assert!(
+            novel_revision_task_from_spec(
+                NovelRevisionTaskSpec {
+                    chapter_index: Some(1),
+                    problem: Some(" ".to_string()),
+                    revision_goal: Some("目标".to_string()),
+                    ..Default::default()
+                },
+                &allowed,
+            )
+            .is_none()
+        );
+        assert!(
+            novel_revision_task_from_spec(
+                NovelRevisionTaskSpec {
+                    chapter_index: Some(2),
+                    problem: Some("问题".to_string()),
+                    revision_goal: Some("目标".to_string()),
+                    ..Default::default()
+                },
+                &allowed,
+            )
+            .is_none()
+        );
     }
 
     #[test]

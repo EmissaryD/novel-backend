@@ -240,6 +240,37 @@ pub struct NovelQaIssue {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanNovelRevisionRequest {
+    pub focus: Option<Vec<String>>,
+    pub extra_instructions: Option<String>,
+    pub start_chapter_index: Option<i32>,
+    pub end_chapter_index: Option<i32>,
+    pub max_chapters: Option<i32>,
+    pub qa_summary: Option<String>,
+    pub qa_issues: Option<Vec<NovelQaIssue>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlanNovelRevisionResponse {
+    pub novel_id: i32,
+    pub planned_chapters: usize,
+    pub summary: String,
+    pub tasks: Vec<NovelRevisionTask>,
+    pub generation_log_id: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NovelRevisionTask {
+    pub chapter_index: i32,
+    pub priority: String,
+    pub category: String,
+    pub problem: String,
+    pub revision_goal: String,
+    pub constraints: Vec<String>,
+    pub depends_on_chapters: Vec<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChapterQaIssue {
     pub category: String,
     pub severity: String,
