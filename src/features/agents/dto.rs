@@ -207,6 +207,38 @@ pub struct QaChapterResponse {
     pub generation_log_id: Option<i32>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct QaNovelRequest {
+    pub focus: Option<Vec<String>>,
+    pub extra_instructions: Option<String>,
+    pub start_chapter_index: Option<i32>,
+    pub end_chapter_index: Option<i32>,
+    pub max_chapters: Option<i32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QaNovelResponse {
+    pub novel_id: i32,
+    pub checked_chapters: usize,
+    pub word_count: i32,
+    pub overall_score: i32,
+    pub summary: String,
+    pub issues: Vec<NovelQaIssue>,
+    pub suggestions: Vec<String>,
+    pub generation_log_id: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NovelQaIssue {
+    pub category: String,
+    pub severity: String,
+    pub message: String,
+    pub chapter_index: Option<i32>,
+    pub related_entity: Option<String>,
+    pub evidence: Option<String>,
+    pub suggestion: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChapterQaIssue {
     pub category: String,

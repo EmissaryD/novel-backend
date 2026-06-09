@@ -20,8 +20,9 @@ use crate::{
 use super::dto::{
     AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse, ChapterStateUpdateResponse,
     CreationPlanResponse, CreationRunResponse, DraftChapterRequest, ExportNovelQuery,
-    ExportNovelResponse, ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
-    RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
+    ExportNovelResponse, QaNovelRequest, QaNovelResponse, ReviseChapterRequest,
+    ReviseChapterResponse, RunChapterBatchRequest, RunChapterBatchResponse, RunCreationRequest,
+    UpdateChapterStateRequest,
 };
 
 pub async fn plan(
@@ -60,6 +61,19 @@ pub async fn export_novel(
         .export_novel(current_user.user_id, novel_id, query)
         .await?;
     Ok(Json(ApiResponse::success("小说章节已汇编", result)))
+}
+
+pub async fn qa_novel(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path(novel_id): Path<i32>,
+    Json(payload): Json<QaNovelRequest>,
+) -> AppResult<Json<ApiResponse<QaNovelResponse>>> {
+    let result = state
+        .creation_agents
+        .qa_novel(current_user.user_id, novel_id, payload)
+        .await?;
+    Ok(Json(ApiResponse::success("整书 QA 已完成", result)))
 }
 
 pub async fn draft_chapter(

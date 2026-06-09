@@ -856,6 +856,20 @@ GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/export?format=plain_te
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
 
+### 整书 QA（一致性、伏笔、人物/物品状态、节奏）
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/qa
+Content-Type: {{json}}
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+{
+  "start_chapter_index": 1,
+  "end_chapter_index": 30,
+  "max_chapters": 30,
+  "focus": ["跨章节连续性", "伏笔回收", "人物动机", "物品状态"],
+  "extra_instructions": "优先指出会影响主线理解的问题。"
+}
+
 ### 一次性生成 story bible + 章节纲 + 伏笔规划
 POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/run
 Content-Type: {{json}}

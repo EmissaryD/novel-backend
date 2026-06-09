@@ -19,9 +19,10 @@ use crate::{
             BatchChapterStep, BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse,
             CreationPlanResponse, CreationPlanStage, CreationRunResponse, CreationStage,
             DraftChapterRequest, DraftChapterResponse, ExportNovelQuery, ExportNovelResponse,
-            QaChapterRequest, QaChapterResponse, ReviseChapterRequest, ReviseChapterResponse,
-            RunChapterBatchRequest, RunChapterBatchResponse, RunCreationRequest,
-            UpdateChapterStateRequest, default_bootstrap_stages,
+            NovelQaIssue, QaChapterRequest, QaChapterResponse, QaNovelRequest, QaNovelResponse,
+            ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
+            RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
+            default_bootstrap_stages,
         },
         chapters::Chapter,
         characters::{Character, CharacterRelationship},
@@ -312,6 +313,75 @@ impl CreationAgentService {
             chapter_count: chapters.len(),
             word_count,
             content,
+        })
+    }
+
+    pub async fn qa_novel(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: QaNovelRequest,
+    ) -> AppResult<QaNovelResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        validate_novel_qa_range(req.start_chapter_index, req.end_chapter_index)?;
+        let max_chapters = req.max_chapters.unwrap_or(80).clamp(1, 120);
+
+        let chapters = self
+            .load_novel_qa_chapters(
+                novel_id,
+                req.start_chapter_index,
+                req.end_chapter_index,
+                max_chapters,
+            )
+            .await?;
+        if chapters.is_empty() {
+            return Err(AppError::bad_request("没有可进行整书 QA 的章节正文"));
+        }
+
+        let context = self.load_context(novel_id, None).await?;
+        let prompt = build_novel_qa_prompt(&context, &chapters, &req);
+        let (report, log_id) = self
+            .generate_json::<NovelQaPackage>(
+                novel_id,
+                None,
+                None,
+                "agent.creation.novel_qa",
+                prompt,
+                0.2,
+                6000,
+            )
+            .await?;
+        let word_count = chapters
+            .iter()
+            .map(|chapter| {
+                chapter
+                    .main_text
+                    .as_deref()
+                    .map(|text| text.chars().count() as i32)
+                    .unwrap_or(0)
+            })
+            .sum();
+
+        Ok(QaNovelResponse {
+            novel_id,
+            checked_chapters: chapters.len(),
+            word_count,
+            overall_score: report.overall_score.clamp(0, 100),
+            summary: report
+                .summary
+                .and_then(|value| clean_str(&value).map(str::to_string))
+                .unwrap_or_else(|| "AI 未返回整书 QA 摘要".to_string()),
+            issues: report
+                .issues
+                .into_iter()
+                .filter_map(novel_qa_issue_from_spec)
+                .collect(),
+            suggestions: report
+                .suggestions
+                .into_iter()
+                .filter_map(|value| clean_str(&value).map(str::to_string))
+                .collect(),
+            generation_log_id: log_id,
         })
     }
 
@@ -1895,6 +1965,32 @@ impl CreationAgentService {
         .bind(novel_id)
         .bind(chapter_index)
         .fetch_optional(&self.db)
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn load_novel_qa_chapters(
+        &self,
+        novel_id: i32,
+        start_chapter_index: Option<i32>,
+        end_chapter_index: Option<i32>,
+        max_chapters: i32,
+    ) -> AppResult<Vec<Chapter>> {
+        sqlx::query_as::<_, Chapter>(
+            r#"SELECT * FROM chapters
+               WHERE novel_id = $1
+                 AND main_text IS NOT NULL
+                 AND BTRIM(main_text) <> ''
+                 AND ($2::INTEGER IS NULL OR chapter_index >= $2)
+                 AND ($3::INTEGER IS NULL OR chapter_index <= $3)
+               ORDER BY chapter_index
+               LIMIT $4"#,
+        )
+        .bind(novel_id)
+        .bind(start_chapter_index)
+        .bind(end_chapter_index)
+        .bind(max_chapters as i64)
+        .fetch_all(&self.db)
         .await
         .map_err(Into::into)
     }
@@ -3645,6 +3741,28 @@ struct ChapterQaIssueSpec {
     suggestion: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct NovelQaPackage {
+    #[serde(default)]
+    overall_score: i32,
+    summary: Option<String>,
+    #[serde(default)]
+    issues: Vec<NovelQaIssueSpec>,
+    #[serde(default)]
+    suggestions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct NovelQaIssueSpec {
+    category: Option<String>,
+    severity: Option<String>,
+    message: Option<String>,
+    chapter_index: Option<i32>,
+    related_entity: Option<String>,
+    evidence: Option<String>,
+    suggestion: Option<String>,
+}
+
 fn normalize_stages(stages: Option<Vec<CreationStage>>) -> AppResult<Vec<CreationStage>> {
     let stages = stages.unwrap_or_else(default_bootstrap_stages);
     if stages.is_empty() {
@@ -3706,6 +3824,21 @@ fn validate_batch_request(req: &RunChapterBatchRequest) -> AppResult<()> {
     Ok(())
 }
 
+fn validate_novel_qa_range(start: Option<i32>, end: Option<i32>) -> AppResult<()> {
+    if start.is_some_and(|value| value < 1) {
+        return Err(AppError::bad_request("起始章节序号必须大于 0"));
+    }
+    if end.is_some_and(|value| value < 1) {
+        return Err(AppError::bad_request("结束章节序号必须大于 0"));
+    }
+    if let (Some(start), Some(end)) = (start, end) {
+        if end < start {
+            return Err(AppError::bad_request("结束章节序号不能小于起始章节序号"));
+        }
+    }
+    Ok(())
+}
+
 fn failed_batch_step(step: BatchChapterStep, err: AppError) -> BatchStepResult {
     BatchStepResult {
         step,
@@ -3733,6 +3866,35 @@ fn qa_issue_from_spec(spec: ChapterQaIssueSpec) -> Option<ChapterQaIssue> {
             .unwrap_or("minor")
             .to_string(),
         message,
+        evidence: spec
+            .evidence
+            .and_then(|value| clean_str(&value).map(str::to_string)),
+        suggestion: spec
+            .suggestion
+            .and_then(|value| clean_str(&value).map(str::to_string)),
+    })
+}
+
+fn novel_qa_issue_from_spec(spec: NovelQaIssueSpec) -> Option<NovelQaIssue> {
+    let message = spec.message.as_deref().and_then(clean_str)?.to_string();
+    Some(NovelQaIssue {
+        category: spec
+            .category
+            .as_deref()
+            .and_then(clean_str)
+            .unwrap_or("general")
+            .to_string(),
+        severity: spec
+            .severity
+            .as_deref()
+            .and_then(clean_str)
+            .unwrap_or("minor")
+            .to_string(),
+        message,
+        chapter_index: spec.chapter_index,
+        related_entity: spec
+            .related_entity
+            .and_then(|value| clean_str(&value).map(str::to_string)),
         evidence: spec
             .evidence
             .and_then(|value| clean_str(&value).map(str::to_string)),
@@ -4365,6 +4527,134 @@ fn build_chapter_qa_prompt(
     )
 }
 
+fn build_novel_qa_prompt(
+    context: &StoryContext,
+    chapters: &[Chapter],
+    req: &QaNovelRequest,
+) -> String {
+    let focus = req
+        .focus
+        .clone()
+        .unwrap_or_else(|| {
+            vec![
+                "跨章节连续性".to_string(),
+                "人物动机和成长线".to_string(),
+                "物品状态和归属".to_string(),
+                "剧情点推进".to_string(),
+                "伏笔投放与回收".to_string(),
+                "时间线和因果".to_string(),
+                "文风一致性".to_string(),
+                "节奏和重复信息".to_string(),
+            ]
+        })
+        .into_iter()
+        .filter_map(|item| clean_str(&item).map(str::to_string))
+        .collect::<Vec<_>>()
+        .join("、");
+    let chapter_scope = match (chapters.first(), chapters.last()) {
+        (Some(first), Some(last)) if first.chapter_index == last.chapter_index => {
+            format!("第 {} 章", first.chapter_index)
+        }
+        (Some(first), Some(last)) => {
+            format!(
+                "第 {} 章到第 {} 章",
+                first.chapter_index, last.chapter_index
+            )
+        }
+        _ => "无章节".to_string(),
+    };
+
+    format!(
+        r#"请对当前小说进行整书级 QA 和一致性审校。
+
+检查范围：{chapter_scope}
+检查重点：{focus}
+额外要求：{extra}
+
+小说资料：
+- 名称：{name}
+- 简介：{description}
+- 题材：{genre}
+- 主题：{topic}
+- 世界观：{worldview}
+- 总纲：{novel_outline}
+- 写作配置：{writing_config}
+- 蓝图：{blueprint}
+
+世界设定：
+{world_settings}
+
+人物：
+{characters}
+
+地点：
+{locations}
+
+物品：
+{items}
+
+剧情点：
+{plot_points}
+
+伏笔：
+{foreshadowings}
+
+章节样本：
+{chapter_snapshots}
+
+请只返回 JSON：
+{{
+  "overall_score": 85,
+  "summary": "整书 QA 结论，概括主要风险和整体可读性",
+  "issues": [
+    {{
+      "category": "continuity/motivation/item_state/plot/foreshadowing/timeline/style/pacing",
+      "severity": "info/minor/major/critical",
+      "message": "问题说明",
+      "chapter_index": 1,
+      "related_entity": "相关人物、物品、剧情点或伏笔名称",
+      "evidence": "章节或设定中的依据",
+      "suggestion": "可执行修改建议"
+    }}
+  ],
+  "suggestions": ["整书层面的修订建议"]
+}}
+
+规则：
+- 只指出章节样本和 story bible 可支持的问题，不要臆造未提供的设定。
+- 如果问题跨多章，chapter_index 可填最先出现问题的章节；无法定位则填 null。
+- critical 表示会破坏主线、核心动机、关键物品状态或伏笔回收；major 表示需要修订但不阻断阅读；minor/info 表示局部优化。
+- 如果没有明显问题，issues 返回空数组，overall_score 应不低于 85。
+- 不要输出 JSON 之外的解释。"#,
+        chapter_scope = chapter_scope,
+        focus = if focus.is_empty() {
+            "综合整书 QA".to_string()
+        } else {
+            focus
+        },
+        extra = req
+            .extra_instructions
+            .as_deref()
+            .and_then(clean_str)
+            .unwrap_or("无"),
+        name = context.novel.name,
+        description = context.novel.description.as_deref().unwrap_or("未设定"),
+        genre = context.novel.genre.as_deref().unwrap_or("未设定"),
+        topic = context.novel.topic.as_deref().unwrap_or("未设定"),
+        worldview = context.novel.worldview.as_deref().unwrap_or("未设定"),
+        novel_outline = context.novel.outline.as_deref().unwrap_or("未设定"),
+        writing_config = format_writing_config(context.writing_config.as_ref()),
+        blueprint = context.blueprint.as_deref().unwrap_or("未生成"),
+        world_settings = join_lines(&context.world_settings),
+        characters = join_lines(&context.characters),
+        locations = join_lines(&context.locations),
+        items = join_lines(&context.items),
+        plot_points = join_lines(&context.plot_points),
+        foreshadowings = join_lines(&context.foreshadowings),
+        chapter_snapshots = format_novel_qa_chapters(chapters),
+    )
+}
+
 fn build_revision_prompt(
     context: &StoryContext,
     chapter: &Chapter,
@@ -4500,6 +4790,60 @@ fn format_writing_config(config: Option<&WritingConfig>) -> String {
     }
 }
 
+fn format_novel_qa_chapters(chapters: &[Chapter]) -> String {
+    if chapters.is_empty() {
+        return "无".to_string();
+    }
+
+    chapters
+        .iter()
+        .map(|chapter| {
+            let title = chapter.title.as_deref().and_then(clean_str).unwrap_or("未命名");
+            let summary = chapter
+                .summary
+                .as_deref()
+                .and_then(clean_str)
+                .unwrap_or("未生成摘要");
+            let main_text = chapter
+                .main_text
+                .as_deref()
+                .and_then(clean_str)
+                .unwrap_or("");
+            format!(
+                "第 {index} 章 {title}\n状态：{status}，字数：{word_count}\n摘要：{summary}\n正文摘录：{excerpt}",
+                index = chapter.chapter_index,
+                title = title,
+                status = chapter.status,
+                word_count = chapter.word_count,
+                summary = summary,
+                excerpt = bounded_text_excerpt(main_text, 700),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn bounded_text_excerpt(text: &str, max_chars: usize) -> String {
+    let text = text.trim();
+    let char_count = text.chars().count();
+    if char_count <= max_chars {
+        return text.to_string();
+    }
+
+    let head_len = max_chars.saturating_mul(2) / 3;
+    let tail_len = max_chars.saturating_sub(head_len);
+    let head = text.chars().take(head_len).collect::<String>();
+    let tail = text
+        .chars()
+        .rev()
+        .take(tail_len)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<String>();
+    format!("{head}\n...[省略]...\n{tail}")
+}
+
 fn join_lines(lines: &[String]) -> String {
     if lines.is_empty() {
         "无".to_string()
@@ -4617,6 +4961,19 @@ mod tests {
     }
 
     #[test]
+    fn validates_novel_qa_chapter_range() {
+        assert!(validate_novel_qa_range(Some(1), Some(3)).is_ok());
+        assert!(matches!(
+            validate_novel_qa_range(Some(3), Some(1)),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_novel_qa_range(Some(0), None),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
     fn rejects_chapter_stages_in_bootstrap_run() {
         assert!(matches!(
             validate_bootstrap_stages(&[CreationStage::Novel, CreationStage::ChapterDraft]),
@@ -4658,6 +5015,13 @@ mod tests {
             normalize_export_format(Some("pdf")),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn bounds_long_text_excerpts() {
+        let excerpt = bounded_text_excerpt("abcdefg", 4);
+
+        assert_eq!(excerpt, "ab\n...[省略]...\nfg");
     }
 
     #[test]
