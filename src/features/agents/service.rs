@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use ::time::OffsetDateTime;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use time::OffsetDateTime;
-use tokio::sync::mpsc;
+use tokio::{
+    sync::mpsc,
+    time::{self, Duration},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -1505,6 +1508,75 @@ impl CreationAgentService {
         self.find_owned_agent_job(user_id, novel_id, job_id).await?;
         let after_event_id = query.after_event_id.unwrap_or(0).max(0);
         let limit = query.limit.unwrap_or(100).clamp(1, 500);
+        let events = self
+            .load_agent_job_events_after(job_id, after_event_id, limit)
+            .await?;
+
+        Ok(AgentJobEventsResponse { job_id, events })
+    }
+
+    pub async fn stream_job_events(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        job_id: i32,
+        query: AgentJobEventsQuery,
+    ) -> AppResult<mpsc::Receiver<AgentJobEventResponse>> {
+        self.find_owned_agent_job(user_id, novel_id, job_id).await?;
+        let mut after_event_id = query.after_event_id.unwrap_or(0).max(0);
+        let limit = query.limit.unwrap_or(100).clamp(1, 500);
+        let (tx, rx) = mpsc::channel(64);
+        let service = self.clone();
+
+        tokio::spawn(async move {
+            let mut interval = time::interval(Duration::from_secs(1));
+
+            loop {
+                let should_close = match service
+                    .send_agent_job_events_after(job_id, &mut after_event_id, limit, &tx)
+                    .await
+                {
+                    Ok(()) => match service.load_agent_job_status(job_id).await {
+                        Ok(Some(status)) => is_terminal_agent_job_status(&status),
+                        Ok(None) => true,
+                        Err(err) => {
+                            let _ = tx
+                                .send(stream_error_agent_job_event(job_id, after_event_id, err))
+                                .await;
+                            true
+                        }
+                    },
+                    Err(err) => {
+                        let _ = tx
+                            .send(stream_error_agent_job_event(job_id, after_event_id, err))
+                            .await;
+                        true
+                    }
+                };
+
+                if should_close {
+                    let _ = service
+                        .send_agent_job_events_after(job_id, &mut after_event_id, limit, &tx)
+                        .await;
+                    break;
+                }
+
+                if tx.is_closed() {
+                    break;
+                }
+                interval.tick().await;
+            }
+        });
+
+        Ok(rx)
+    }
+
+    async fn load_agent_job_events_after(
+        &self,
+        job_id: i32,
+        after_event_id: i32,
+        limit: i64,
+    ) -> AppResult<Vec<AgentJobEventResponse>> {
         let events = sqlx::query_as::<_, AgentJobEventRow>(
             r#"SELECT * FROM agent_job_events
                WHERE job_id = $1 AND id > $2
@@ -1520,7 +1592,44 @@ impl CreationAgentService {
         .map(Into::into)
         .collect();
 
-        Ok(AgentJobEventsResponse { job_id, events })
+        Ok(events)
+    }
+
+    async fn send_agent_job_events_after(
+        &self,
+        job_id: i32,
+        after_event_id: &mut i32,
+        limit: i64,
+        tx: &mpsc::Sender<AgentJobEventResponse>,
+    ) -> AppResult<()> {
+        loop {
+            let events = self
+                .load_agent_job_events_after(job_id, *after_event_id, limit)
+                .await?;
+            if events.is_empty() {
+                return Ok(());
+            }
+
+            let fetched = events.len() as i64;
+            for event in events {
+                *after_event_id = event.id;
+                if tx.send(event).await.is_err() {
+                    return Ok(());
+                }
+            }
+
+            if fetched < limit {
+                return Ok(());
+            }
+        }
+    }
+
+    async fn load_agent_job_status(&self, job_id: i32) -> AppResult<Option<String>> {
+        sqlx::query_scalar::<_, String>("SELECT status FROM agent_jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(Into::into)
     }
 
     async fn execute_full_pipeline_job(
@@ -5756,6 +5865,23 @@ fn pipeline_response_status(
         "completed_with_errors"
     } else {
         "failed"
+    }
+}
+
+fn stream_error_agent_job_event(
+    job_id: i32,
+    after_event_id: i32,
+    err: AppError,
+) -> AgentJobEventResponse {
+    AgentJobEventResponse {
+        id: after_event_id,
+        job_id,
+        event_type: "stream_error".to_string(),
+        payload: json!({
+            "type": "stream_error",
+            "message": err.to_string(),
+        }),
+        created_at: OffsetDateTime::now_utc(),
     }
 }
 

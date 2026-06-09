@@ -1052,6 +1052,11 @@ GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{fullPipelineJob
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
 
+### 实时订阅后台完整创作流水线任务事件（SSE）
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{fullPipelineJobId}}/events/stream?after_event_id=0&limit=100
+Accept: text/event-stream
+Authorization: Bearer {{accessToken}}
+
 ### 创建后台整书 QA 任务
 # @name createNovelQaJob
 POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/novel-qa

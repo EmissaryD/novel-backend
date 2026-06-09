@@ -296,6 +296,29 @@ pub async fn list_job_events(
     Ok(Json(ApiResponse::success("获取任务事件成功", result)))
 }
 
+pub async fn stream_job_events(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path((novel_id, job_id)): Path<(i32, i32)>,
+    Query(query): Query<AgentJobEventsQuery>,
+) -> AppResult<impl IntoResponse> {
+    let rx = state
+        .creation_agents
+        .stream_job_events(current_user.user_id, novel_id, job_id, query)
+        .await?;
+
+    let stream = async_stream::stream! {
+        let mut rx = rx;
+        while let Some(event) = rx.recv().await {
+            let json = serde_json::to_string(&event)
+                .unwrap_or_else(|_| r#"{"event_type":"stream_error","payload":{"type":"stream_error","message":"序列化失败"}}"#.to_string());
+            yield Ok::<Event, Infallible>(Event::default().event(event.event_type).data(json));
+        }
+    };
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
 pub async fn update_chapter_state(
     State(state): State<Arc<AppState>>,
     current_user: CurrentUser,

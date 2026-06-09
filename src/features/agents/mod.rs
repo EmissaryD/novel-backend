@@ -47,6 +47,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/jobs/{job_id}", get(handler::get_job))
         .route("/jobs/{job_id}/events", get(handler::list_job_events))
         .route(
+            "/jobs/{job_id}/events/stream",
+            get(handler::stream_job_events),
+        )
+        .route(
             "/chapters/{chapter_index}/draft",
             post(handler::draft_chapter),
         )
