@@ -30,6 +30,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(handler::create_chapter_batch_job),
         )
         .route("/jobs/creation-run", post(handler::create_creation_run_job))
+        .route("/jobs/novel-qa", post(handler::create_novel_qa_job))
         .route("/jobs/{job_id}/cancel", post(handler::cancel_job))
         .route("/jobs/{job_id}/retry", post(handler::retry_job))
         .route("/jobs/{job_id}", get(handler::get_job))

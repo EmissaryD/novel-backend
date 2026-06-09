@@ -925,6 +925,77 @@ impl CreationAgentService {
         Ok(job.into())
     }
 
+    pub async fn create_novel_qa_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: QaNovelRequest,
+    ) -> AppResult<AgentJobResponse> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        validate_novel_qa_range(req.start_chapter_index, req.end_chapter_index)?;
+        let max_chapters = req.max_chapters.unwrap_or(80).clamp(1, 120);
+        if self
+            .load_novel_qa_chapters(
+                novel_id,
+                req.start_chapter_index,
+                req.end_chapter_index,
+                max_chapters,
+            )
+            .await?
+            .is_empty()
+        {
+            return Err(AppError::bad_request("没有可进行整书 QA 的章节正文"));
+        }
+
+        let request_payload = serde_json::to_value(&req)
+            .map_err(|err| AppError::internal(format!("任务请求序列化失败: {err}")))?;
+        let job = sqlx::query_as::<_, AgentJobRow>(
+            r#"INSERT INTO agent_jobs
+               (novel_id, user_id, job_type, status, progress_completed, progress_total, request_payload)
+               VALUES ($1, $2, 'novel_qa', 'queued', 0, 1, $3)
+               RETURNING *"#,
+        )
+        .bind(novel_id)
+        .bind(user_id)
+        .bind(request_payload)
+        .fetch_one(&self.db)
+        .await?;
+
+        let job_id = job.id;
+        let service = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = service
+                .execute_novel_qa_job(job_id, user_id, novel_id, req)
+                .await
+            {
+                let message = err.to_string();
+                tracing::error!(job_id, error = %message, "agent job failed");
+                if service
+                    .finish_agent_job_if_cancel_requested(job_id, None)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let _ = service
+                    .insert_agent_job_event_payload(
+                        job_id,
+                        "error",
+                        json!({
+                            "type": "error",
+                            "message": message,
+                        }),
+                    )
+                    .await;
+                let _ = service
+                    .finish_agent_job(job_id, "failed", None, Some(&message))
+                    .await;
+            }
+        });
+
+        Ok(job.into())
+    }
+
     pub async fn get_job(
         &self,
         user_id: Uuid,
@@ -1023,6 +1094,11 @@ impl CreationAgentService {
                         .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
                 self.create_chapter_batch_job(user_id, novel_id, req)
                     .await?
+            }
+            "novel_qa" => {
+                let req = serde_json::from_value::<QaNovelRequest>(job.request_payload.clone())
+                    .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
+                self.create_novel_qa_job(user_id, novel_id, req).await?
             }
             _ => return Err(AppError::bad_request("未知任务类型，无法重试")),
         };
@@ -1193,6 +1269,65 @@ impl CreationAgentService {
                 "type": "finished",
                 "completed_steps": result.stages.len(),
                 "failed_steps": 0,
+                "generation_log_id": result.generation_log_id,
+            }),
+        )
+        .await?;
+
+        self.finish_agent_job(job_id, "succeeded", Some(result_payload), None)
+            .await?;
+
+        Ok(())
+    }
+
+    async fn execute_novel_qa_job(
+        &self,
+        job_id: i32,
+        user_id: Uuid,
+        novel_id: i32,
+        req: QaNovelRequest,
+    ) -> AppResult<()> {
+        if !self.mark_agent_job_running(job_id).await? {
+            return Ok(());
+        }
+        self.insert_agent_job_event_payload(
+            job_id,
+            "started",
+            json!({
+                "type": "started",
+                "novel_id": novel_id,
+                "start_chapter_index": req.start_chapter_index,
+                "end_chapter_index": req.end_chapter_index,
+                "max_chapters": req.max_chapters,
+            }),
+        )
+        .await?;
+
+        if self
+            .finish_agent_job_if_cancel_requested(job_id, None)
+            .await?
+        {
+            return Ok(());
+        }
+
+        let result = self.qa_novel(user_id, novel_id, req).await?;
+        self.update_agent_job_progress(job_id, 1).await?;
+        let result_payload = serde_json::to_value(&result)
+            .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
+        if self
+            .finish_agent_job_if_cancel_requested(job_id, Some(result_payload.clone()))
+            .await?
+        {
+            return Ok(());
+        }
+
+        self.insert_agent_job_event_payload(
+            job_id,
+            "finished",
+            json!({
+                "type": "finished",
+                "checked_chapters": result.checked_chapters,
+                "issues": result.issues.len(),
                 "generation_log_id": result.generation_log_id,
             }),
         )

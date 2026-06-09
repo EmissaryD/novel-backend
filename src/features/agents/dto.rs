@@ -207,7 +207,7 @@ pub struct QaChapterResponse {
     pub generation_log_id: Option<i32>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QaNovelRequest {
     pub focus: Option<Vec<String>>,
     pub extra_instructions: Option<String>,
