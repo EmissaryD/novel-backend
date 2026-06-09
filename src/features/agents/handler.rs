@@ -19,12 +19,12 @@ use crate::{
 
 use super::dto::{
     AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse, ChapterStateUpdateResponse,
-    CreationPlanResponse, CreationRunResponse, DraftChapterRequest,
-    ExecuteNovelRevisionPlanRequest, ExecuteNovelRevisionPlanResponse, ExportNovelQuery,
-    ExportNovelResponse, PlanNovelRevisionRequest, PlanNovelRevisionResponse, QaNovelRequest,
-    QaNovelResponse, ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
-    RunChapterBatchResponse, RunCreationPipelineRequest, RunCreationRequest,
-    UpdateChapterStateRequest,
+    CreationPipelinePreviewResponse, CreationPlanResponse, CreationRunResponse,
+    DraftChapterRequest, ExecuteNovelRevisionPlanRequest, ExecuteNovelRevisionPlanResponse,
+    ExportNovelQuery, ExportNovelResponse, PlanNovelRevisionRequest, PlanNovelRevisionResponse,
+    QaNovelRequest, QaNovelResponse, ReviseChapterRequest, ReviseChapterResponse,
+    RunChapterBatchRequest, RunChapterBatchResponse, RunCreationPipelineRequest,
+    RunCreationRequest, UpdateChapterStateRequest,
 };
 
 pub async fn plan(
@@ -191,6 +191,22 @@ pub async fn create_full_pipeline_job(
         .await?;
     Ok(Json(ApiResponse::success(
         "完整创作流水线任务已创建",
+        result,
+    )))
+}
+
+pub async fn preview_full_pipeline(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path(novel_id): Path<i32>,
+    Json(payload): Json<RunCreationPipelineRequest>,
+) -> AppResult<Json<ApiResponse<CreationPipelinePreviewResponse>>> {
+    let result = state
+        .creation_agents
+        .preview_full_pipeline(current_user.user_id, novel_id, payload)
+        .await?;
+    Ok(Json(ApiResponse::success(
+        "完整创作流水线预览已生成",
         result,
     )))
 }

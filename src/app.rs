@@ -48,7 +48,7 @@ async fn build_session_layer(
     let redis_pool = Pool::new(redis_config, None, None, None, config.redis.pool_size)
         .map_err(|err| AppError::internal(format!("Redis 连接池初始化失败: {err}")))?;
 
-    let _ = redis_pool.connect();
+    let _connect_handle = redis_pool.connect().await;
     redis_pool
         .wait_for_connect()
         .await

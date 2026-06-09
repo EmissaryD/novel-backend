@@ -20,6 +20,7 @@ use crate::{
             AgentJobEventResponse, AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse,
             AgentJobsQuery, AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult,
             BatchChapterStep, BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse,
+            CreationPipelinePreviewResponse, CreationPipelinePreviewStage,
             CreationPipelineResponse, CreationPipelineStageResult, CreationPipelineStep,
             CreationPlanResponse, CreationPlanStage, CreationRunResponse, CreationStage,
             DraftChapterRequest, DraftChapterResponse, ExecuteNovelRevisionPlanRequest,
@@ -1090,6 +1091,16 @@ impl CreationAgentService {
         });
 
         Ok(job.into())
+    }
+
+    pub async fn preview_full_pipeline(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunCreationPipelineRequest,
+    ) -> AppResult<CreationPipelinePreviewResponse> {
+        let novel = self.find_owned_novel(user_id, novel_id).await?;
+        preview_creation_pipeline(&novel, &req)
     }
 
     pub async fn create_novel_qa_job(
@@ -5814,6 +5825,120 @@ fn estimate_creation_pipeline_total_steps(
     Ok(total.max(1))
 }
 
+fn preview_creation_pipeline(
+    novel: &Novel,
+    req: &RunCreationPipelineRequest,
+) -> AppResult<CreationPipelinePreviewResponse> {
+    validate_creation_pipeline_request(novel, req)?;
+    let (start_chapter_index, end_chapter_index) = creation_pipeline_chapter_range(novel, req)?;
+    let mut stages = Vec::new();
+
+    if creation_pipeline_step_enabled(req, CreationPipelineStep::CreationRun) {
+        let creation_req = effective_pipeline_creation_run_request(novel, req)?;
+        let progress_weight =
+            count_unique_stages(&normalize_stages(creation_req.stages.clone())?) as i32;
+        stages.push(pipeline_preview_stage(
+            CreationPipelineStep::CreationRun,
+            progress_weight,
+            "ready",
+            "将生成并落库 story bible、章节纲和基础规划数据",
+            Some(pipeline_result_value(&creation_req)?),
+        ));
+    }
+
+    if creation_pipeline_step_enabled(req, CreationPipelineStep::ChapterBatch) {
+        let batch_req = effective_pipeline_chapter_batch_request(novel, req)?;
+        let progress_weight = estimate_batch_total_steps(&batch_req);
+        stages.push(pipeline_preview_stage(
+            CreationPipelineStep::ChapterBatch,
+            progress_weight,
+            "ready",
+            "将按章节范围执行草稿、QA、状态回写和修订流水线",
+            Some(pipeline_result_value(&batch_req)?),
+        ));
+    }
+
+    if creation_pipeline_step_enabled(req, CreationPipelineStep::NovelQa) {
+        let qa_req = effective_pipeline_novel_qa_request(novel, req)?;
+        stages.push(pipeline_preview_stage(
+            CreationPipelineStep::NovelQa,
+            1,
+            "ready",
+            "将对章节样本进行整书连续性和一致性 QA",
+            Some(pipeline_result_value(&qa_req)?),
+        ));
+    }
+
+    if creation_pipeline_step_enabled(req, CreationPipelineStep::RevisionPlan) {
+        let plan_req = effective_pipeline_revision_plan_request(novel, req, None)?;
+        stages.push(pipeline_preview_stage(
+            CreationPipelineStep::RevisionPlan,
+            1,
+            "ready",
+            "将基于整书 QA 和章节样本生成逐章修订任务",
+            Some(pipeline_result_value(&plan_req)?),
+        ));
+    }
+
+    if creation_pipeline_step_enabled(req, CreationPipelineStep::RevisionRun) {
+        if let Some(revision_req) = req.revision_run_request.as_ref() {
+            let grouped = group_revision_tasks_by_chapter(&revision_req.tasks)?;
+            stages.push(pipeline_preview_stage(
+                CreationPipelineStep::RevisionRun,
+                estimate_revision_run_total_steps(grouped.len(), revision_req),
+                "ready",
+                "将使用请求中提供的修订任务直接执行逐章修订",
+                Some(pipeline_result_value(revision_req)?),
+            ));
+        } else {
+            stages.push(pipeline_preview_stage(
+                CreationPipelineStep::RevisionRun,
+                1,
+                "deferred",
+                "将使用本次修订计划阶段生成的 tasks；如果没有有效任务则自动跳过",
+                None,
+            ));
+        }
+    }
+
+    if creation_pipeline_step_enabled(req, CreationPipelineStep::Export) {
+        let export_query = effective_pipeline_export_query(novel, req)?;
+        stages.push(pipeline_preview_stage(
+            CreationPipelineStep::Export,
+            1,
+            "ready",
+            "将按章节范围汇编导出章节内容",
+            Some(pipeline_result_value(&export_query)?),
+        ));
+    }
+
+    Ok(CreationPipelinePreviewResponse {
+        novel_id: novel.id,
+        start_chapter_index,
+        end_chapter_index,
+        continue_on_error: req.continue_on_error.unwrap_or(false),
+        progress_total: estimate_creation_pipeline_total_steps(novel, req)?,
+        stages,
+    })
+}
+
+fn pipeline_preview_stage(
+    step: CreationPipelineStep,
+    progress_weight: i32,
+    status: &str,
+    message: impl Into<String>,
+    request: Option<Value>,
+) -> CreationPipelinePreviewStage {
+    CreationPipelinePreviewStage {
+        step,
+        title: step.title(),
+        progress_weight,
+        status: status.to_string(),
+        message: message.into(),
+        request,
+    }
+}
+
 fn pipeline_result_value<T: serde::Serialize>(result: &T) -> AppResult<Value> {
     serde_json::to_value(result)
         .map_err(|err| AppError::internal(format!("流水线阶段结果序列化失败: {err}")))
@@ -7261,6 +7386,62 @@ mod tests {
             estimate_creation_pipeline_total_steps(&novel, &req).unwrap(),
             12
         );
+    }
+
+    #[test]
+    fn previews_creation_pipeline_defaults() {
+        let novel = export_test_novel();
+        let mut req = pipeline_request();
+        req.creation_run_request = Some(RunCreationRequest {
+            stages: Some(vec![CreationStage::Novel, CreationStage::Outline]),
+            chapter_count: Some(3),
+            extra_instructions: None,
+        });
+        req.export = Some(true);
+
+        let preview = preview_creation_pipeline(&novel, &req).expect("preview should be valid");
+
+        assert_eq!(preview.novel_id, 1);
+        assert_eq!(preview.start_chapter_index, 1);
+        assert_eq!(preview.end_chapter_index, 3);
+        assert_eq!(preview.progress_total, 12);
+        assert_eq!(preview.stages.len(), 6);
+        assert_eq!(preview.stages[0].step, CreationPipelineStep::CreationRun);
+        assert_eq!(preview.stages[0].progress_weight, 2);
+        assert_eq!(preview.stages[0].status, "ready");
+        assert!(preview.stages[0].request.is_some());
+
+        let revision_run = preview
+            .stages
+            .iter()
+            .find(|stage| stage.step == CreationPipelineStep::RevisionRun)
+            .expect("revision run stage should be present");
+        assert_eq!(revision_run.status, "deferred");
+        assert_eq!(revision_run.progress_weight, 1);
+        assert!(revision_run.request.is_none());
+    }
+
+    #[test]
+    fn previews_pipeline_revision_run_with_explicit_tasks() {
+        let novel = export_test_novel();
+        let mut req = pipeline_request();
+        req.creation_run = Some(false);
+        req.chapter_batch = Some(false);
+        req.novel_qa = Some(false);
+        req.revision_plan = Some(false);
+        req.revision_run = Some(true);
+        let mut revision_req = revision_run_request();
+        revision_req.state_update_after_revision = Some(true);
+        req.revision_run_request = Some(revision_req);
+
+        let preview = preview_creation_pipeline(&novel, &req).expect("preview should be valid");
+
+        assert_eq!(preview.progress_total, 2);
+        assert_eq!(preview.stages.len(), 1);
+        assert_eq!(preview.stages[0].step, CreationPipelineStep::RevisionRun);
+        assert_eq!(preview.stages[0].status, "ready");
+        assert_eq!(preview.stages[0].progress_weight, 2);
+        assert!(preview.stages[0].request.is_some());
     }
 
     #[test]

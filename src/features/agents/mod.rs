@@ -33,6 +33,10 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/jobs/creation-run", post(handler::create_creation_run_job))
         .route(
+            "/jobs/full-pipeline/preview",
+            post(handler::preview_full_pipeline),
+        )
+        .route(
             "/jobs/full-pipeline",
             post(handler::create_full_pipeline_job),
         )

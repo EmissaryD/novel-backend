@@ -353,6 +353,26 @@ pub struct CreationPipelineResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct CreationPipelinePreviewResponse {
+    pub novel_id: i32,
+    pub start_chapter_index: i32,
+    pub end_chapter_index: i32,
+    pub continue_on_error: bool,
+    pub progress_total: i32,
+    pub stages: Vec<CreationPipelinePreviewStage>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreationPipelinePreviewStage {
+    pub step: CreationPipelineStep,
+    pub title: &'static str,
+    pub progress_weight: i32,
+    pub status: String,
+    pub message: String,
+    pub request: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct CreationPipelineStageResult {
     pub step: CreationPipelineStep,
     pub title: &'static str,
