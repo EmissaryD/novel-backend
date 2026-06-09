@@ -148,6 +148,7 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/chapter-batch` | 创建可查询的后台章节批处理任务 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs` | 分页查询后台任务，可按 `job_type`、`status` 过滤 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}` | 查询后台任务状态、进度和结果 |
+| POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/cancel` | 取消排队中或运行中的后台任务 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/events` | 查询后台任务事件流，可用 `after_event_id` 增量拉取 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/draft` | 基于当前 story bible 和章节纲生成单章正文 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/qa` | 检查章节连续性、人物动机、物品状态、剧情点、伏笔和文风一致性 |

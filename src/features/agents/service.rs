@@ -181,6 +181,16 @@ impl CreationAgentService {
         novel_id: i32,
         req: RunCreationRequest,
     ) -> AppResult<CreationRunResponse> {
+        self.run_inner(user_id, novel_id, req, None).await
+    }
+
+    async fn run_inner(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunCreationRequest,
+        job_id: Option<i32>,
+    ) -> AppResult<CreationRunResponse> {
         let novel = self.find_owned_novel(user_id, novel_id).await?;
         let stages = normalize_stages(req.stages)?;
         validate_bootstrap_stages(&stages)?;
@@ -204,37 +214,42 @@ impl CreationAgentService {
 
         let mut results = Vec::new();
 
-        if stage_set.contains(&CreationStage::Novel) {
+        if stage_set.contains(&CreationStage::Novel) && self.should_continue_job(job_id).await? {
             results.push(
                 self.persist_novel(novel_id, &package, chapter_count)
                     .await?,
             );
         }
-        if stage_set.contains(&CreationStage::World) {
+        if stage_set.contains(&CreationStage::World) && self.should_continue_job(job_id).await? {
             results.push(
                 self.persist_world_settings(novel_id, &package.world_settings)
                     .await?,
             );
         }
-        if stage_set.contains(&CreationStage::Cast) {
+        if stage_set.contains(&CreationStage::Cast) && self.should_continue_job(job_id).await? {
             results.push(self.persist_cast(novel_id, &package).await?);
         }
-        if stage_set.contains(&CreationStage::Locations) {
+        if stage_set.contains(&CreationStage::Locations) && self.should_continue_job(job_id).await?
+        {
             results.push(self.persist_locations(novel_id, &package.locations).await?);
         }
-        if stage_set.contains(&CreationStage::Items) {
+        if stage_set.contains(&CreationStage::Items) && self.should_continue_job(job_id).await? {
             results.push(self.persist_items(novel_id, &package.items).await?);
         }
-        if stage_set.contains(&CreationStage::Outline) {
+        if stage_set.contains(&CreationStage::Outline) && self.should_continue_job(job_id).await? {
             results.push(self.persist_outlines(novel_id, &package.outlines).await?);
         }
-        if stage_set.contains(&CreationStage::PlotPoints) {
+        if stage_set.contains(&CreationStage::PlotPoints)
+            && self.should_continue_job(job_id).await?
+        {
             results.push(
                 self.persist_plot_points(novel_id, &package.plot_points)
                     .await?,
             );
         }
-        if stage_set.contains(&CreationStage::Foreshadowings) {
+        if stage_set.contains(&CreationStage::Foreshadowings)
+            && self.should_continue_job(job_id).await?
+        {
             results.push(
                 self.persist_foreshadowings(novel_id, &package.foreshadowings)
                     .await?,
@@ -757,6 +772,13 @@ impl CreationAgentService {
             {
                 let message = err.to_string();
                 tracing::error!(job_id, error = %message, "agent job failed");
+                if service
+                    .finish_agent_job_if_cancel_requested(job_id, None)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return;
+                }
                 let event = BatchChapterEvent::Error {
                     chapter_index: None,
                     step: None,
@@ -807,6 +829,13 @@ impl CreationAgentService {
             {
                 let message = err.to_string();
                 tracing::error!(job_id, error = %message, "agent job failed");
+                if service
+                    .finish_agent_job_if_cancel_requested(job_id, None)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return;
+                }
                 let _ = service
                     .insert_agent_job_event_payload(
                         job_id,
@@ -835,6 +864,61 @@ impl CreationAgentService {
         self.find_owned_agent_job(user_id, novel_id, job_id)
             .await
             .map(Into::into)
+    }
+
+    pub async fn cancel_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        job_id: i32,
+    ) -> AppResult<AgentJobResponse> {
+        let job = self.find_owned_agent_job(user_id, novel_id, job_id).await?;
+        let target_status = match cancellable_agent_job_target_status(&job.status) {
+            Some(status) => status,
+            None if matches!(job.status.as_str(), "cancel_requested" | "cancelled") => {
+                return Ok(job.into());
+            }
+            None if is_terminal_agent_job_status(&job.status) => {
+                return Err(AppError::conflict("任务已结束，无法取消"));
+            }
+            None => return Err(AppError::bad_request("当前任务状态不支持取消")),
+        };
+        let message = if target_status == "cancelled" {
+            "任务已取消"
+        } else {
+            "任务取消请求已提交"
+        };
+        let updated = sqlx::query_as::<_, AgentJobRow>(
+            r#"UPDATE agent_jobs
+               SET status = $4,
+                   error_message = $5,
+                   finished_at = CASE WHEN $4 = 'cancelled' THEN COALESCE(finished_at, NOW()) ELSE finished_at END
+               WHERE id = $1 AND novel_id = $2 AND user_id = $3
+                 AND status IN ('queued', 'running')
+               RETURNING *"#,
+        )
+        .bind(job_id)
+        .bind(novel_id)
+        .bind(user_id)
+        .bind(target_status)
+        .bind(message)
+        .fetch_optional(&self.db)
+        .await?
+        .ok_or_else(|| AppError::conflict("任务状态已变化，请重新查询"))?;
+
+        self.insert_agent_job_event_payload(
+            job_id,
+            target_status,
+            json!({
+                "type": target_status,
+                "previous_status": job.status,
+                "status": updated.status,
+                "message": message,
+            }),
+        )
+        .await?;
+
+        Ok(updated.into())
     }
 
     pub async fn list_jobs(
@@ -932,7 +1016,9 @@ impl CreationAgentService {
         req: RunCreationRequest,
         stages: Vec<CreationStage>,
     ) -> AppResult<()> {
-        self.mark_agent_job_running(job_id).await?;
+        if !self.mark_agent_job_running(job_id).await? {
+            return Ok(());
+        }
         self.insert_agent_job_event_payload(
             job_id,
             "started",
@@ -944,7 +1030,14 @@ impl CreationAgentService {
         )
         .await?;
 
-        let result = self.run(user_id, novel_id, req).await?;
+        if self
+            .finish_agent_job_if_cancel_requested(job_id, None)
+            .await?
+        {
+            return Ok(());
+        }
+
+        let result = self.run_inner(user_id, novel_id, req, Some(job_id)).await?;
         for (index, stage) in result.stages.iter().enumerate() {
             let progress_completed = (index + 1) as i32;
             self.update_agent_job_progress(job_id, progress_completed)
@@ -963,6 +1056,15 @@ impl CreationAgentService {
             .await?;
         }
 
+        let result_payload = serde_json::to_value(&result)
+            .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
+        if self
+            .finish_agent_job_if_cancel_requested(job_id, Some(result_payload.clone()))
+            .await?
+        {
+            return Ok(());
+        }
+
         self.insert_agent_job_event_payload(
             job_id,
             "finished",
@@ -975,8 +1077,6 @@ impl CreationAgentService {
         )
         .await?;
 
-        let result_payload = serde_json::to_value(&result)
-            .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
         self.finish_agent_job(job_id, "succeeded", Some(result_payload), None)
             .await?;
 
@@ -990,7 +1090,9 @@ impl CreationAgentService {
         novel_id: i32,
         req: RunChapterBatchRequest,
     ) -> AppResult<()> {
-        self.mark_agent_job_running(job_id).await?;
+        if !self.mark_agent_job_running(job_id).await? {
+            return Ok(());
+        }
         self.insert_agent_job_event(
             job_id,
             &BatchChapterEvent::Started {
@@ -1007,6 +1109,13 @@ impl CreationAgentService {
         let mut processed_steps = 0;
 
         for chapter_index in req.start_chapter_index..=req.end_chapter_index {
+            if self
+                .finish_agent_job_if_cancel_requested(job_id, None)
+                .await?
+            {
+                return Ok(());
+            }
+
             self.insert_agent_job_event(
                 job_id,
                 &BatchChapterEvent::ChapterStarted { chapter_index },
@@ -1061,15 +1170,6 @@ impl CreationAgentService {
             }
         }
 
-        self.insert_agent_job_event(
-            job_id,
-            &BatchChapterEvent::Finished {
-                completed_steps,
-                failed_steps,
-            },
-        )
-        .await?;
-
         let response = RunChapterBatchResponse {
             novel_id,
             start_chapter_index: req.start_chapter_index,
@@ -1080,6 +1180,23 @@ impl CreationAgentService {
         };
         let result_payload = serde_json::to_value(&response)
             .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
+
+        if self
+            .finish_agent_job_if_cancel_requested(job_id, Some(result_payload.clone()))
+            .await?
+        {
+            return Ok(());
+        }
+
+        self.insert_agent_job_event(
+            job_id,
+            &BatchChapterEvent::Finished {
+                completed_steps,
+                failed_steps,
+            },
+        )
+        .await?;
+
         let status = if failed_steps == 0 {
             "succeeded"
         } else if req.continue_on_error.unwrap_or(false) {
@@ -1340,16 +1457,73 @@ impl CreationAgentService {
         .ok_or_else(|| AppError::not_found("任务不存在"))
     }
 
-    async fn mark_agent_job_running(&self, job_id: i32) -> AppResult<()> {
-        sqlx::query(
+    async fn mark_agent_job_running(&self, job_id: i32) -> AppResult<bool> {
+        let result = sqlx::query(
             r#"UPDATE agent_jobs
                SET status = 'running', started_at = COALESCE(started_at, NOW()), error_message = NULL
-               WHERE id = $1"#,
+               WHERE id = $1 AND status = 'queued'"#,
         )
         .bind(job_id)
         .execute(&self.db)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn should_continue_job(&self, job_id: Option<i32>) -> AppResult<bool> {
+        let Some(job_id) = job_id else {
+            return Ok(true);
+        };
+        Ok(!self.is_agent_job_cancel_requested(job_id).await?)
+    }
+
+    async fn is_agent_job_cancel_requested(&self, job_id: i32) -> AppResult<bool> {
+        let status = sqlx::query_scalar::<_, String>("SELECT status FROM agent_jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_optional(&self.db)
+            .await?;
+        Ok(status
+            .as_deref()
+            .is_some_and(is_agent_job_cancel_requested_status))
+    }
+
+    async fn finish_agent_job_if_cancel_requested(
+        &self,
+        job_id: i32,
+        result_payload: Option<Value>,
+    ) -> AppResult<bool> {
+        let updated = sqlx::query_as::<_, AgentJobRow>(
+            r#"UPDATE agent_jobs
+               SET status = 'cancelled',
+                   result_payload = COALESCE($2, result_payload),
+                   error_message = '任务已取消',
+                   finished_at = COALESCE(finished_at, NOW())
+               WHERE id = $1 AND status = 'cancel_requested'
+               RETURNING *"#,
+        )
+        .bind(job_id)
+        .bind(result_payload)
+        .fetch_optional(&self.db)
+        .await?;
+
+        if let Some(job) = updated {
+            self.insert_agent_job_event_payload(
+                job_id,
+                "cancelled",
+                json!({
+                    "type": "cancelled",
+                    "status": job.status,
+                    "message": "任务已取消",
+                }),
+            )
+            .await?;
+            return Ok(true);
+        }
+
+        let status = sqlx::query_scalar::<_, String>("SELECT status FROM agent_jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_optional(&self.db)
+            .await?;
+        Ok(status.as_deref() == Some("cancelled"))
     }
 
     async fn update_agent_job_progress(
@@ -1374,20 +1548,32 @@ impl CreationAgentService {
         result_payload: Option<Value>,
         error_message: Option<&str>,
     ) -> AppResult<()> {
-        sqlx::query(
+        if self
+            .finish_agent_job_if_cancel_requested(job_id, result_payload.clone())
+            .await?
+        {
+            return Ok(());
+        }
+
+        let result = sqlx::query(
             r#"UPDATE agent_jobs
                SET status = $2,
                    result_payload = COALESCE($3, result_payload),
                    error_message = $4,
                    finished_at = NOW()
-               WHERE id = $1"#,
+               WHERE id = $1 AND status NOT IN ('cancel_requested', 'cancelled')"#,
         )
         .bind(job_id)
         .bind(status)
-        .bind(result_payload)
+        .bind(result_payload.clone())
         .bind(error_message)
         .execute(&self.db)
         .await?;
+
+        if result.rows_affected() == 0 {
+            self.finish_agent_job_if_cancel_requested(job_id, result_payload)
+                .await?;
+        }
         Ok(())
     }
 
@@ -3541,6 +3727,25 @@ fn estimate_batch_total_steps(req: &RunChapterBatchRequest) -> i32 {
     chapter_count * steps_per_chapter
 }
 
+fn cancellable_agent_job_target_status(status: &str) -> Option<&'static str> {
+    match status {
+        "queued" => Some("cancelled"),
+        "running" => Some("cancel_requested"),
+        _ => None,
+    }
+}
+
+fn is_agent_job_cancel_requested_status(status: &str) -> bool {
+    matches!(status, "cancel_requested" | "cancelled")
+}
+
+fn is_terminal_agent_job_status(status: &str) -> bool {
+    matches!(
+        status,
+        "succeeded" | "completed_with_errors" | "failed" | "cancelled"
+    )
+}
+
 fn batch_event_type(event: &BatchChapterEvent) -> &'static str {
     match event {
         BatchChapterEvent::Started { .. } => "started",
@@ -4398,6 +4603,29 @@ mod tests {
             normalize_export_format(Some("pdf")),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn maps_cancellable_agent_job_statuses() {
+        assert_eq!(
+            cancellable_agent_job_target_status("queued"),
+            Some("cancelled")
+        );
+        assert_eq!(
+            cancellable_agent_job_target_status("running"),
+            Some("cancel_requested")
+        );
+        assert_eq!(cancellable_agent_job_target_status("succeeded"), None);
+    }
+
+    #[test]
+    fn detects_terminal_agent_job_statuses() {
+        assert!(is_terminal_agent_job_status("succeeded"));
+        assert!(is_terminal_agent_job_status("completed_with_errors"));
+        assert!(is_terminal_agent_job_status("failed"));
+        assert!(is_terminal_agent_job_status("cancelled"));
+        assert!(!is_terminal_agent_job_status("running"));
+        assert!(!is_terminal_agent_job_status("cancel_requested"));
     }
 
     #[test]
