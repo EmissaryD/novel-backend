@@ -10,7 +10,10 @@ use axum::{
 };
 
 use crate::{
-    common::{error::AppResult, extractor::CurrentUser, response::ApiResponse},
+    common::{
+        error::AppResult, extractor::CurrentUser, pagination::PaginatedResponse,
+        response::ApiResponse,
+    },
     state::AppState,
 };
 
@@ -132,6 +135,19 @@ pub async fn create_creation_run_job(
         .create_creation_run_job(current_user.user_id, novel_id, payload)
         .await?;
     Ok(Json(ApiResponse::success("基础创作任务已创建", result)))
+}
+
+pub async fn list_jobs(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path(novel_id): Path<i32>,
+    Query(query): Query<super::dto::AgentJobsQuery>,
+) -> AppResult<Json<ApiResponse<PaginatedResponse<AgentJobResponse>>>> {
+    let result = state
+        .creation_agents
+        .list_jobs(current_user.user_id, novel_id, query)
+        .await?;
+    Ok(Json(ApiResponse::success("获取任务列表成功", result)))
 }
 
 pub async fn get_job(

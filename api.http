@@ -903,6 +903,16 @@ Authorization: Bearer {{accessToken}}
 
 @creationRunJobId = {{createCreationRunJob.response.body.$.data.id}}
 
+### 查询后台任务列表
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs?page=1&per_page=20
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
+### 查询运行中的基础创作任务
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs?job_type=creation_run&status=running
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
 ### 查询后台基础创作任务
 GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{creationRunJobId}}
 Accept: {{json}}

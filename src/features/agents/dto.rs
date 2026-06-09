@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 
+use crate::common::pagination::PaginationQuery;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CreationStage {
@@ -284,6 +286,14 @@ pub enum BatchChapterEvent {
 pub struct AgentJobEventsQuery {
     pub after_event_id: Option<i32>,
     pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AgentJobsQuery {
+    #[serde(flatten)]
+    pub pagination: PaginationQuery,
+    pub status: Option<String>,
+    pub job_type: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

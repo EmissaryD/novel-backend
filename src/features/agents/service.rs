@@ -8,17 +8,20 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::{
-    common::error::{AppError, AppResult},
+    common::{
+        error::{AppError, AppResult},
+        pagination::PaginatedResponse,
+    },
     features::{
         agents::dto::{
             AgentJobEventResponse, AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse,
-            AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult, BatchChapterStep,
-            BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse, CreationPlanResponse,
-            CreationPlanStage, CreationRunResponse, CreationStage, DraftChapterRequest,
-            DraftChapterResponse, ExportNovelQuery, ExportNovelResponse, QaChapterRequest,
-            QaChapterResponse, ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
-            RunChapterBatchResponse, RunCreationRequest, UpdateChapterStateRequest,
-            default_bootstrap_stages,
+            AgentJobsQuery, AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult,
+            BatchChapterStep, BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse,
+            CreationPlanResponse, CreationPlanStage, CreationRunResponse, CreationStage,
+            DraftChapterRequest, DraftChapterResponse, ExportNovelQuery, ExportNovelResponse,
+            QaChapterRequest, QaChapterResponse, ReviseChapterRequest, ReviseChapterResponse,
+            RunChapterBatchRequest, RunChapterBatchResponse, RunCreationRequest,
+            UpdateChapterStateRequest, default_bootstrap_stages,
         },
         chapters::Chapter,
         characters::{Character, CharacterRelationship},
@@ -832,6 +835,65 @@ impl CreationAgentService {
         self.find_owned_agent_job(user_id, novel_id, job_id)
             .await
             .map(Into::into)
+    }
+
+    pub async fn list_jobs(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        query: AgentJobsQuery,
+    ) -> AppResult<PaginatedResponse<AgentJobResponse>> {
+        self.find_owned_novel(user_id, novel_id).await?;
+        let status = query
+            .status
+            .as_deref()
+            .and_then(clean_str)
+            .map(str::to_string);
+        let job_type = query
+            .job_type
+            .as_deref()
+            .and_then(clean_str)
+            .map(str::to_string);
+
+        let total: (i64,) = sqlx::query_as(
+            r#"SELECT COUNT(*) FROM agent_jobs
+               WHERE novel_id = $1 AND user_id = $2
+                 AND ($3::TEXT IS NULL OR status = $3)
+                 AND ($4::TEXT IS NULL OR job_type = $4)"#,
+        )
+        .bind(novel_id)
+        .bind(user_id)
+        .bind(status.as_deref())
+        .bind(job_type.as_deref())
+        .fetch_one(&self.db)
+        .await?;
+
+        let jobs = sqlx::query_as::<_, AgentJobRow>(
+            r#"SELECT * FROM agent_jobs
+               WHERE novel_id = $1 AND user_id = $2
+                 AND ($3::TEXT IS NULL OR status = $3)
+                 AND ($4::TEXT IS NULL OR job_type = $4)
+               ORDER BY created_at DESC, id DESC
+               LIMIT $5 OFFSET $6"#,
+        )
+        .bind(novel_id)
+        .bind(user_id)
+        .bind(status.as_deref())
+        .bind(job_type.as_deref())
+        .bind(query.pagination.limit() as i64)
+        .bind(query.pagination.offset() as i64)
+        .fetch_all(&self.db)
+        .await?
+        .into_iter()
+        .map(Into::into)
+        .collect();
+
+        Ok(PaginatedResponse::new(
+            jobs,
+            query.pagination.page,
+            query.pagination.per_page,
+            total.0 as u32,
+        ))
     }
 
     pub async fn list_job_events(
