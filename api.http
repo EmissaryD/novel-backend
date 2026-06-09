@@ -923,6 +923,11 @@ POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{creationRunJob
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
 
+### 重试后台基础创作任务
+POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{creationRunJobId}}/retry
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
 ### 查询后台基础创作任务事件
 GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{creationRunJobId}}/events?after_event_id=0&limit=100
 Accept: {{json}}

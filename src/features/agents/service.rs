@@ -921,6 +921,57 @@ impl CreationAgentService {
         Ok(updated.into())
     }
 
+    pub async fn retry_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        job_id: i32,
+    ) -> AppResult<AgentJobResponse> {
+        let job = self.find_owned_agent_job(user_id, novel_id, job_id).await?;
+        if !is_retryable_agent_job_status(&job.status) {
+            if matches!(
+                job.status.as_str(),
+                "queued" | "running" | "cancel_requested"
+            ) {
+                return Err(AppError::conflict("任务尚未结束，无法重试"));
+            }
+            if job.status == "succeeded" {
+                return Err(AppError::conflict("任务已成功完成，无需重试"));
+            }
+            return Err(AppError::bad_request("当前任务状态不支持重试"));
+        }
+
+        let retried = match job.job_type.as_str() {
+            "creation_run" => {
+                let req = serde_json::from_value::<RunCreationRequest>(job.request_payload.clone())
+                    .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
+                self.create_creation_run_job(user_id, novel_id, req).await?
+            }
+            "chapter_batch" => {
+                let req =
+                    serde_json::from_value::<RunChapterBatchRequest>(job.request_payload.clone())
+                        .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
+                self.create_chapter_batch_job(user_id, novel_id, req)
+                    .await?
+            }
+            _ => return Err(AppError::bad_request("未知任务类型，无法重试")),
+        };
+
+        let _ = self
+            .insert_agent_job_event_payload(
+                job_id,
+                "retried",
+                json!({
+                    "type": "retried",
+                    "new_job_id": retried.id,
+                    "job_type": retried.job_type,
+                }),
+            )
+            .await;
+
+        Ok(retried)
+    }
+
     pub async fn list_jobs(
         &self,
         user_id: Uuid,
@@ -3746,6 +3797,10 @@ fn is_terminal_agent_job_status(status: &str) -> bool {
     )
 }
 
+fn is_retryable_agent_job_status(status: &str) -> bool {
+    matches!(status, "failed" | "completed_with_errors" | "cancelled")
+}
+
 fn batch_event_type(event: &BatchChapterEvent) -> &'static str {
     match event {
         BatchChapterEvent::Started { .. } => "started",
@@ -4626,6 +4681,15 @@ mod tests {
         assert!(is_terminal_agent_job_status("cancelled"));
         assert!(!is_terminal_agent_job_status("running"));
         assert!(!is_terminal_agent_job_status("cancel_requested"));
+    }
+
+    #[test]
+    fn detects_retryable_agent_job_statuses() {
+        assert!(is_retryable_agent_job_status("failed"));
+        assert!(is_retryable_agent_job_status("completed_with_errors"));
+        assert!(is_retryable_agent_job_status("cancelled"));
+        assert!(!is_retryable_agent_job_status("succeeded"));
+        assert!(!is_retryable_agent_job_status("running"));
     }
 
     #[test]

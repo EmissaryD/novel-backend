@@ -174,6 +174,18 @@ pub async fn cancel_job(
     Ok(Json(ApiResponse::success("任务取消已处理", result)))
 }
 
+pub async fn retry_job(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path((novel_id, job_id)): Path<(i32, i32)>,
+) -> AppResult<Json<ApiResponse<AgentJobResponse>>> {
+    let result = state
+        .creation_agents
+        .retry_job(current_user.user_id, novel_id, job_id)
+        .await?;
+    Ok(Json(ApiResponse::success("重试任务已创建", result)))
+}
+
 pub async fn list_job_events(
     State(state): State<Arc<AppState>>,
     current_user: CurrentUser,

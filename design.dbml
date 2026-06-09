@@ -401,7 +401,7 @@ Table agent_jobs {
 Table agent_job_events {
   id integer [primary key]
   job_id integer [not null]
-  event_type text [not null, note: 'started / chapter_started / step_finished / chapter_finished / error / finished']
+  event_type text [not null, note: 'started / chapter_started / step_finished / chapter_finished / error / cancel_requested / cancelled / retried / finished']
   payload jsonb [not null, note: '事件完整载荷']
   created_at datetime
 

@@ -30,6 +30,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/jobs/creation-run", post(handler::create_creation_run_job))
         .route("/jobs/{job_id}/cancel", post(handler::cancel_job))
+        .route("/jobs/{job_id}/retry", post(handler::retry_job))
         .route("/jobs/{job_id}", get(handler::get_job))
         .route("/jobs/{job_id}/events", get(handler::list_job_events))
         .route(
