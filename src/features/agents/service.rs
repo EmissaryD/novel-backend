@@ -2813,6 +2813,7 @@ impl CreationAgentService {
         related_character_id: Option<i32>,
         related_item_id: Option<i32>,
     ) -> AppResult<(Foreshadowing, &'static str)> {
+        let status = normalize_foreshadowing_status(spec.status.as_deref());
         if let Some(existing) = self.find_foreshadowing_by_title(novel_id, title).await? {
             let updated = sqlx::query_as::<_, Foreshadowing>(
                 r#"UPDATE foreshadowings SET
@@ -2841,7 +2842,7 @@ impl CreationAgentService {
             .bind(payoff_outline_id)
             .bind(payoff_chapter_id)
             .bind(spec.actual_payoff_text.as_deref())
-            .bind(spec.status.as_deref())
+            .bind(status)
             .bind(related_character_id)
             .bind(related_item_id)
             .bind(spec.notes.as_deref())
@@ -2869,7 +2870,7 @@ impl CreationAgentService {
             .bind(payoff_outline_id)
             .bind(payoff_chapter_id)
             .bind(spec.actual_payoff_text.as_deref())
-            .bind(spec.status.as_deref())
+            .bind(status)
             .bind(related_character_id)
             .bind(related_item_id)
             .bind(spec.notes.as_deref())
@@ -3580,6 +3581,18 @@ fn normalize_export_format(format: Option<&str>) -> AppResult<ExportFormat> {
     }
 }
 
+fn normalize_foreshadowing_status(status: Option<&str>) -> Option<&'static str> {
+    let status = status.and_then(clean_str)?;
+    let normalized = status.to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "planted" => Some("planted"),
+        "pending" => Some("pending"),
+        "paid_off" | "paidoff" | "resolved" => Some("paid_off"),
+        "abandoned" => Some("abandoned"),
+        _ => None,
+    }
+}
+
 fn format_exported_novel(novel: &Novel, chapters: &[Chapter], format: ExportFormat) -> String {
     match format {
         ExportFormat::Markdown => format_markdown_export(novel, chapters),
@@ -3928,7 +3941,7 @@ fn build_state_update_prompt(
     {{"title": "剧情点标题", "type": "主线/支线/反转/高潮", "content": "本章推进情况", "status": "planned/used/resolved", "chapter_index": {chapter_index}, "related_character_name": "相关角色"}}
   ],
   "foreshadowing_updates": [
-    {{"title": "伏笔标题", "content": "投放或回收内容", "category": "线索/物品/人物/设定", "importance": "low/medium/high", "source_chapter_index": {chapter_index}, "expected_payoff": "预期回收", "payoff_chapter_index": null, "actual_payoff_text": null, "status": "planted/resolved", "related_character_name": "相关角色", "related_item_name": "相关物品", "notes": "说明"}}
+    {{"title": "伏笔标题", "content": "投放或回收内容", "category": "线索/物品/人物/设定", "importance": "low/medium/high", "source_chapter_index": {chapter_index}, "expected_payoff": "预期回收", "payoff_chapter_index": null, "actual_payoff_text": null, "status": "planted/paid_off", "related_character_name": "相关角色", "related_item_name": "相关物品", "notes": "说明"}}
   ]
 }}
 
@@ -3936,7 +3949,7 @@ fn build_state_update_prompt(
 - 只输出正文中已经发生或明确投放的变化，不要发明正文没有支持的新事实。
 - 引用已有人物、物品、剧情点、伏笔时尽量使用原名称。
 - 如果没有某类变化，返回空数组。
-- 若伏笔在本章回收，填写 actual_payoff_text，status 用 resolved。"#,
+- 若伏笔在本章回收，填写 actual_payoff_text，status 用 paid_off。"#,
         chapter_index = chapter.chapter_index,
         extra = extra_instructions
             .as_deref()
@@ -4385,5 +4398,22 @@ mod tests {
             normalize_export_format(Some("pdf")),
             Err(AppError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn normalizes_foreshadowing_status_aliases() {
+        assert_eq!(
+            normalize_foreshadowing_status(Some("planted")),
+            Some("planted")
+        );
+        assert_eq!(
+            normalize_foreshadowing_status(Some("paid off")),
+            Some("paid_off")
+        );
+        assert_eq!(
+            normalize_foreshadowing_status(Some("resolved")),
+            Some("paid_off")
+        );
+        assert_eq!(normalize_foreshadowing_status(Some("unknown")), None);
     }
 }
