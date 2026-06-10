@@ -475,8 +475,8 @@ impl CreationAgentService {
         let mut chapters = Vec::new();
         for (chapter_index, tasks) in &grouped_tasks {
             let (chapter_result, should_continue) = self
-                .run_revision_plan_chapter(user_id, novel_id, *chapter_index, tasks, &req)
-                .await;
+                .run_revision_plan_chapter(user_id, novel_id, *chapter_index, tasks, &req, None)
+                .await?;
             chapters.push(chapter_result);
             if !should_continue {
                 break;
@@ -810,8 +810,8 @@ impl CreationAgentService {
         let mut chapters = Vec::new();
         for chapter_index in req.start_chapter_index..=req.end_chapter_index {
             let (chapter_result, should_continue) = self
-                .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req)
-                .await;
+                .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req, None)
+                .await?;
             chapters.push(chapter_result);
             if !should_continue {
                 break;
@@ -860,9 +860,23 @@ impl CreationAgentService {
                     return;
                 }
 
-                let (chapter_result, should_continue) = service
-                    .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req)
-                    .await;
+                let (chapter_result, should_continue) = match service
+                    .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req, None)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(err) => {
+                        failed_steps += 1;
+                        let _ = tx
+                            .send(BatchChapterEvent::Error {
+                                chapter_index: Some(chapter_index),
+                                step: None,
+                                message: err.to_string(),
+                            })
+                            .await;
+                        break;
+                    }
+                };
 
                 for result in &chapter_result.steps {
                     if result.status == "succeeded" {
@@ -2313,8 +2327,8 @@ impl CreationAgentService {
             .await?;
 
             let (chapter_result, should_continue) = self
-                .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req)
-                .await;
+                .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req, Some(job_id))
+                .await?;
 
             self.record_pipeline_batch_chapter_result(
                 job_id,
@@ -2398,8 +2412,15 @@ impl CreationAgentService {
             .await?;
 
             let (chapter_result, should_continue) = self
-                .run_revision_plan_chapter(user_id, novel_id, *chapter_index, tasks, &req)
-                .await;
+                .run_revision_plan_chapter(
+                    user_id,
+                    novel_id,
+                    *chapter_index,
+                    tasks,
+                    &req,
+                    Some(job_id),
+                )
+                .await?;
 
             self.record_pipeline_batch_chapter_result(
                 job_id,
@@ -2756,8 +2777,15 @@ impl CreationAgentService {
             .await?;
 
             let (chapter_result, should_continue) = self
-                .run_revision_plan_chapter(user_id, novel_id, *chapter_index, tasks, &req)
-                .await;
+                .run_revision_plan_chapter(
+                    user_id,
+                    novel_id,
+                    *chapter_index,
+                    tasks,
+                    &req,
+                    Some(job_id),
+                )
+                .await?;
 
             for result in &chapter_result.steps {
                 if result.status == "succeeded" {
@@ -2884,8 +2912,8 @@ impl CreationAgentService {
             .await?;
 
             let (chapter_result, should_continue) = self
-                .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req)
-                .await;
+                .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req, Some(job_id))
+                .await?;
 
             for result in &chapter_result.steps {
                 if result.status == "succeeded" {
@@ -2978,7 +3006,8 @@ impl CreationAgentService {
         novel_id: i32,
         chapter_index: i32,
         req: &RunChapterBatchRequest,
-    ) -> (BatchChapterResult, bool) {
+        job_id: Option<i32>,
+    ) -> AppResult<(BatchChapterResult, bool)> {
         let mut steps = Vec::new();
         let continue_on_error = req.continue_on_error.unwrap_or(false);
 
@@ -3006,16 +3035,18 @@ impl CreationAgentService {
                 },
                 Err(err) => failed_batch_step(BatchChapterStep::Draft, err),
             };
-            let should_continue = result.status != "failed" || continue_on_error;
+            let should_continue = self
+                .should_continue_after_batch_step(job_id, &result, continue_on_error)
+                .await?;
             steps.push(result);
             if !should_continue {
-                return (
+                return Ok((
                     BatchChapterResult {
                         chapter_index,
                         steps,
                     },
                     false,
-                );
+                ));
             }
         }
 
@@ -3046,16 +3077,18 @@ impl CreationAgentService {
                 },
                 Err(err) => failed_batch_step(BatchChapterStep::Qa, err),
             };
-            let should_continue = result.status != "failed" || continue_on_error;
+            let should_continue = self
+                .should_continue_after_batch_step(job_id, &result, continue_on_error)
+                .await?;
             steps.push(result);
             if !should_continue {
-                return (
+                return Ok((
                     BatchChapterResult {
                         chapter_index,
                         steps,
                     },
                     false,
-                );
+                ));
             }
         }
 
@@ -3069,16 +3102,18 @@ impl CreationAgentService {
                     req.state_extra_instructions.clone(),
                 )
                 .await;
-            let should_continue = result.status != "failed" || continue_on_error;
+            let should_continue = self
+                .should_continue_after_batch_step(job_id, &result, continue_on_error)
+                .await?;
             steps.push(result);
             if !should_continue {
-                return (
+                return Ok((
                     BatchChapterResult {
                         chapter_index,
                         steps,
                     },
                     false,
-                );
+                ));
             }
         }
 
@@ -3108,16 +3143,18 @@ impl CreationAgentService {
                 },
                 Err(err) => failed_batch_step(BatchChapterStep::Revise, err),
             };
-            let should_continue = result.status != "failed" || continue_on_error;
+            let should_continue = self
+                .should_continue_after_batch_step(job_id, &result, continue_on_error)
+                .await?;
             steps.push(result);
             if !should_continue {
-                return (
+                return Ok((
                     BatchChapterResult {
                         chapter_index,
                         steps,
                     },
                     false,
-                );
+                ));
             }
         }
 
@@ -3131,26 +3168,28 @@ impl CreationAgentService {
                     req.state_extra_instructions.clone(),
                 )
                 .await;
-            let should_continue = result.status != "failed" || continue_on_error;
+            let should_continue = self
+                .should_continue_after_batch_step(job_id, &result, continue_on_error)
+                .await?;
             steps.push(result);
             if !should_continue {
-                return (
+                return Ok((
                     BatchChapterResult {
                         chapter_index,
                         steps,
                     },
                     false,
-                );
+                ));
             }
         }
 
-        (
+        Ok((
             BatchChapterResult {
                 chapter_index,
                 steps,
             },
             true,
-        )
+        ))
     }
 
     async fn run_revision_plan_chapter(
@@ -3160,7 +3199,8 @@ impl CreationAgentService {
         chapter_index: i32,
         tasks: &[NovelRevisionTask],
         req: &ExecuteNovelRevisionPlanRequest,
-    ) -> (BatchChapterResult, bool) {
+        job_id: Option<i32>,
+    ) -> AppResult<(BatchChapterResult, bool)> {
         let mut steps = Vec::new();
         let continue_on_error = req.continue_on_error.unwrap_or(false);
 
@@ -3191,16 +3231,18 @@ impl CreationAgentService {
             Err(err) => failed_batch_step(BatchChapterStep::Revise, err),
         };
         let revision_succeeded = revision_result.status == "succeeded";
-        let should_continue = revision_succeeded || continue_on_error;
+        let should_continue = self
+            .should_continue_after_batch_step(job_id, &revision_result, continue_on_error)
+            .await?;
         steps.push(revision_result);
         if !should_continue {
-            return (
+            return Ok((
                 BatchChapterResult {
                     chapter_index,
                     steps,
                 },
                 false,
-            );
+            ));
         }
 
         if revision_succeeded && req.state_update_after_revision.unwrap_or(false) {
@@ -3216,26 +3258,40 @@ impl CreationAgentService {
                     )),
                 )
                 .await;
-            let should_continue = state_result.status != "failed" || continue_on_error;
+            let should_continue = self
+                .should_continue_after_batch_step(job_id, &state_result, continue_on_error)
+                .await?;
             steps.push(state_result);
             if !should_continue {
-                return (
+                return Ok((
                     BatchChapterResult {
                         chapter_index,
                         steps,
                     },
                     false,
-                );
+                ));
             }
         }
 
-        (
+        Ok((
             BatchChapterResult {
                 chapter_index,
                 steps,
             },
             true,
-        )
+        ))
+    }
+
+    async fn should_continue_after_batch_step(
+        &self,
+        job_id: Option<i32>,
+        result: &BatchStepResult,
+        continue_on_error: bool,
+    ) -> AppResult<bool> {
+        if !batch_step_allows_continuation(result, continue_on_error) {
+            return Ok(false);
+        }
+        self.should_continue_job(job_id).await
     }
 
     async fn run_batch_state_update(
@@ -5716,6 +5772,10 @@ fn failed_batch_step(step: BatchChapterStep, err: AppError) -> BatchStepResult {
     }
 }
 
+fn batch_step_allows_continuation(result: &BatchStepResult, continue_on_error: bool) -> bool {
+    result.status != "failed" || continue_on_error
+}
+
 fn qa_issue_from_spec(spec: ChapterQaIssueSpec) -> Option<ChapterQaIssue> {
     let message = spec.message.as_deref().and_then(clean_str)?.to_string();
     Some(ChapterQaIssue {
@@ -7868,6 +7928,17 @@ mod tests {
         }
     }
 
+    fn batch_step(status: &str) -> BatchStepResult {
+        BatchStepResult {
+            step: BatchChapterStep::Draft,
+            status: status.to_string(),
+            message: "测试步骤".to_string(),
+            chapter_id: None,
+            version: None,
+            generation_log_id: None,
+        }
+    }
+
     fn export_test_novel() -> Novel {
         Novel {
             id: 1,
@@ -8195,6 +8266,19 @@ mod tests {
         ];
 
         assert_eq!(count_unique_stages(&stages), 3);
+    }
+
+    #[test]
+    fn batch_step_continuation_respects_status_and_continue_on_error() {
+        assert!(batch_step_allows_continuation(
+            &batch_step("succeeded"),
+            false
+        ));
+        assert!(!batch_step_allows_continuation(
+            &batch_step("failed"),
+            false
+        ));
+        assert!(batch_step_allows_continuation(&batch_step("failed"), true));
     }
 
     #[test]
