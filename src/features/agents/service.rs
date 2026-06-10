@@ -53,6 +53,13 @@ pub struct CreationAgentService {
     model_name: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CreationRunProgress {
+    job_id: i32,
+    progress_offset: i32,
+    stage_event_type: &'static str,
+}
+
 impl CreationAgentService {
     pub fn new(db: PgPool, ai: AiService, model_name: String) -> Self {
         Self { db, ai, model_name }
@@ -198,11 +205,12 @@ impl CreationAgentService {
         user_id: Uuid,
         novel_id: i32,
         req: RunCreationRequest,
-        job_id: Option<i32>,
+        progress: Option<CreationRunProgress>,
     ) -> AppResult<CreationRunResponse> {
         let novel = self.find_owned_novel(user_id, novel_id).await?;
         let stages = normalize_stages(req.stages)?;
         validate_bootstrap_stages(&stages)?;
+        let job_id = progress.map(|progress| progress.job_id);
         let stage_set: HashSet<CreationStage> = stages.iter().copied().collect();
         let chapter_count = normalize_chapter_count(req.chapter_count, novel.total_chapters);
         let context = self.load_context(novel_id, None).await?;
@@ -224,45 +232,57 @@ impl CreationAgentService {
         let mut results = Vec::new();
 
         if stage_set.contains(&CreationStage::Novel) && self.should_continue_job(job_id).await? {
-            results.push(
-                self.persist_novel(novel_id, &package, chapter_count)
-                    .await?,
-            );
+            let result = self
+                .persist_novel(novel_id, &package, chapter_count)
+                .await?;
+            self.push_creation_stage_result(&mut results, result, progress)
+                .await?;
         }
         if stage_set.contains(&CreationStage::World) && self.should_continue_job(job_id).await? {
-            results.push(
-                self.persist_world_settings(novel_id, &package.world_settings)
-                    .await?,
-            );
+            let result = self
+                .persist_world_settings(novel_id, &package.world_settings)
+                .await?;
+            self.push_creation_stage_result(&mut results, result, progress)
+                .await?;
         }
         if stage_set.contains(&CreationStage::Cast) && self.should_continue_job(job_id).await? {
-            results.push(self.persist_cast(novel_id, &package).await?);
+            let result = self.persist_cast(novel_id, &package).await?;
+            self.push_creation_stage_result(&mut results, result, progress)
+                .await?;
         }
         if stage_set.contains(&CreationStage::Locations) && self.should_continue_job(job_id).await?
         {
-            results.push(self.persist_locations(novel_id, &package.locations).await?);
+            let result = self.persist_locations(novel_id, &package.locations).await?;
+            self.push_creation_stage_result(&mut results, result, progress)
+                .await?;
         }
         if stage_set.contains(&CreationStage::Items) && self.should_continue_job(job_id).await? {
-            results.push(self.persist_items(novel_id, &package.items).await?);
+            let result = self.persist_items(novel_id, &package.items).await?;
+            self.push_creation_stage_result(&mut results, result, progress)
+                .await?;
         }
         if stage_set.contains(&CreationStage::Outline) && self.should_continue_job(job_id).await? {
-            results.push(self.persist_outlines(novel_id, &package.outlines).await?);
+            let result = self.persist_outlines(novel_id, &package.outlines).await?;
+            self.push_creation_stage_result(&mut results, result, progress)
+                .await?;
         }
         if stage_set.contains(&CreationStage::PlotPoints)
             && self.should_continue_job(job_id).await?
         {
-            results.push(
-                self.persist_plot_points(novel_id, &package.plot_points)
-                    .await?,
-            );
+            let result = self
+                .persist_plot_points(novel_id, &package.plot_points)
+                .await?;
+            self.push_creation_stage_result(&mut results, result, progress)
+                .await?;
         }
         if stage_set.contains(&CreationStage::Foreshadowings)
             && self.should_continue_job(job_id).await?
         {
-            results.push(
-                self.persist_foreshadowings(novel_id, &package.foreshadowings)
-                    .await?,
-            );
+            let result = self
+                .persist_foreshadowings(novel_id, &package.foreshadowings)
+                .await?;
+            self.push_creation_stage_result(&mut results, result, progress)
+                .await?;
         }
 
         Ok(CreationRunResponse {
@@ -270,6 +290,47 @@ impl CreationAgentService {
             stages: results,
             generation_log_id: log_id,
         })
+    }
+
+    async fn push_creation_stage_result(
+        &self,
+        results: &mut Vec<AgentStageResult>,
+        result: AgentStageResult,
+        progress: Option<CreationRunProgress>,
+    ) -> AppResult<()> {
+        let completed_stages = results.len() as i32 + 1;
+        self.record_creation_stage_progress(progress, completed_stages, &result)
+            .await?;
+        results.push(result);
+        Ok(())
+    }
+
+    async fn record_creation_stage_progress(
+        &self,
+        progress: Option<CreationRunProgress>,
+        completed_stages: i32,
+        stage: &AgentStageResult,
+    ) -> AppResult<()> {
+        let Some(progress) = progress else {
+            return Ok(());
+        };
+        self.update_agent_job_progress(
+            progress.job_id,
+            creation_run_progress_completed(progress, completed_stages),
+        )
+        .await?;
+        self.insert_agent_job_event_payload(
+            progress.job_id,
+            progress.stage_event_type,
+            json!({
+                "type": progress.stage_event_type,
+                "stage": stage.stage.as_str(),
+                "status": stage.status,
+                "summary": stage.summary,
+                "records": stage.records,
+            }),
+        )
+        .await
     }
 
     pub async fn export_novel(
@@ -1821,7 +1882,16 @@ impl CreationAgentService {
             let progress_weight =
                 count_unique_stages(&normalize_stages(creation_req.stages.clone())?) as i32;
             let stage_result = match self
-                .run_inner(user_id, novel_id, creation_req, Some(job_id))
+                .run_inner(
+                    user_id,
+                    novel_id,
+                    creation_req,
+                    Some(CreationRunProgress {
+                        job_id,
+                        progress_offset: processed_steps,
+                        stage_event_type: "bootstrap_stage_finished",
+                    }),
+                )
                 .await
             {
                 Ok(result) => {
@@ -2564,24 +2634,18 @@ impl CreationAgentService {
             return Ok(());
         }
 
-        let result = self.run_inner(user_id, novel_id, req, Some(job_id)).await?;
-        for (index, stage) in result.stages.iter().enumerate() {
-            let progress_completed = (index + 1) as i32;
-            self.update_agent_job_progress(job_id, progress_completed)
-                .await?;
-            self.insert_agent_job_event_payload(
-                job_id,
-                "stage_finished",
-                json!({
-                    "type": "stage_finished",
-                    "stage": stage.stage.as_str(),
-                    "status": stage.status,
-                    "summary": stage.summary,
-                    "records": stage.records,
+        let result = self
+            .run_inner(
+                user_id,
+                novel_id,
+                req,
+                Some(CreationRunProgress {
+                    job_id,
+                    progress_offset: 0,
+                    stage_event_type: "stage_finished",
                 }),
             )
             .await?;
-        }
 
         let result_payload = serde_json::to_value(&result)
             .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
@@ -5717,6 +5781,10 @@ fn count_unique_stages(stages: &[CreationStage]) -> usize {
     stages.iter().copied().collect::<HashSet<_>>().len()
 }
 
+fn creation_run_progress_completed(progress: CreationRunProgress, completed_stages: i32) -> i32 {
+    progress.progress_offset + completed_stages
+}
+
 fn normalize_chapter_count(requested: Option<i32>, novel_total: i32) -> i32 {
     requested.unwrap_or(novel_total).clamp(1, 200)
 }
@@ -8266,6 +8334,17 @@ mod tests {
         ];
 
         assert_eq!(count_unique_stages(&stages), 3);
+    }
+
+    #[test]
+    fn offsets_creation_run_progress_for_pipeline_stage() {
+        let progress = CreationRunProgress {
+            job_id: 7,
+            progress_offset: 3,
+            stage_event_type: "bootstrap_stage_finished",
+        };
+
+        assert_eq!(creation_run_progress_completed(progress, 2), 5);
     }
 
     #[test]

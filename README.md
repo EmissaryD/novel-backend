@@ -165,7 +165,7 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/state-update` | 从章节正文抽取事实变化并回写人物、物品、剧情点、伏笔 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/revise` | 审校并修订章节正文，写入章节版本 |
 
-后台任务由当前服务进程执行。服务启动时会自动将上次进程遗留的 `queued`、`running` 或 `cancel_requested` 任务恢复到 `failed` 或 `cancelled` 终态，并写入任务事件；需要继续执行时可调用 retry 接口重新创建任务。任务列表接口只返回摘要和 `has_result_payload` 标记，完整 `request_payload` / `result_payload` 通过任务详情接口获取。同一本小说同一时间只允许一个写入型后台任务运行，包括基础创作、章节批处理、修订执行和完整流水线。章节批处理和修订执行会在章节步骤之间响应取消请求，并保留已完成步骤的进度与事件。
+后台任务由当前服务进程执行。服务启动时会自动将上次进程遗留的 `queued`、`running` 或 `cancel_requested` 任务恢复到 `failed` 或 `cancelled` 终态，并写入任务事件；需要继续执行时可调用 retry 接口重新创建任务。任务列表接口只返回摘要和 `has_result_payload` 标记，完整 `request_payload` / `result_payload` 通过任务详情接口获取。同一本小说同一时间只允许一个写入型后台任务运行，包括基础创作、章节批处理、修订执行和完整流水线。基础创作会逐阶段写入进度和事件，完整流水线的基础创作阶段会额外写入 `bootstrap_stage_finished` 子事件。章节批处理和修订执行会在章节步骤之间响应取消请求，并保留已完成步骤的进度与事件。
 
 `run` 默认执行完整基础阶段，可通过 `stages` 限定：
 
