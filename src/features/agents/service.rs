@@ -17,9 +17,10 @@ use crate::{
     },
     features::{
         agents::dto::{
-            AgentJobEventResponse, AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse,
-            AgentJobsQuery, AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult,
-            BatchChapterStep, BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse,
+            AgentJobEventResponse, AgentJobEventsQuery, AgentJobEventsResponse,
+            AgentJobListItemResponse, AgentJobResponse, AgentJobsQuery, AgentRecord,
+            AgentStageResult, BatchChapterEvent, BatchChapterResult, BatchChapterStep,
+            BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse,
             CreationPipelinePreviewResponse, CreationPipelinePreviewStage,
             CreationPipelineResponse, CreationPipelineStageResult, CreationPipelineStep,
             CreationPlanResponse, CreationPlanStage, CreationRunResponse, CreationStage,
@@ -1502,7 +1503,7 @@ impl CreationAgentService {
         user_id: Uuid,
         novel_id: i32,
         query: AgentJobsQuery,
-    ) -> AppResult<PaginatedResponse<AgentJobResponse>> {
+    ) -> AppResult<PaginatedResponse<AgentJobListItemResponse>> {
         self.find_owned_novel(user_id, novel_id).await?;
         let status = query
             .status
@@ -1528,8 +1529,21 @@ impl CreationAgentService {
         .fetch_one(&self.db)
         .await?;
 
-        let jobs = sqlx::query_as::<_, AgentJobRow>(
-            r#"SELECT * FROM agent_jobs
+        let jobs = sqlx::query_as::<_, AgentJobListRow>(
+            r#"SELECT id,
+                      novel_id,
+                      user_id,
+                      job_type,
+                      status,
+                      progress_completed,
+                      progress_total,
+                      result_payload IS NOT NULL AS has_result_payload,
+                      error_message,
+                      started_at,
+                      finished_at,
+                      created_at,
+                      updated_at
+               FROM agent_jobs
                WHERE novel_id = $1 AND user_id = $2
                  AND ($3::TEXT IS NULL OR status = $3)
                  AND ($4::TEXT IS NULL OR job_type = $4)
@@ -5161,6 +5175,23 @@ struct RecoveredAgentJobRow {
     status: String,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct AgentJobListRow {
+    id: i32,
+    novel_id: i32,
+    user_id: Uuid,
+    job_type: String,
+    status: String,
+    progress_completed: i32,
+    progress_total: i32,
+    has_result_payload: bool,
+    error_message: Option<String>,
+    started_at: Option<OffsetDateTime>,
+    finished_at: Option<OffsetDateTime>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+}
+
 impl From<AgentJobRow> for AgentJobResponse {
     fn from(row: AgentJobRow) -> Self {
         Self {
@@ -5173,6 +5204,26 @@ impl From<AgentJobRow> for AgentJobResponse {
             progress_total: row.progress_total,
             request_payload: row.request_payload,
             result_payload: row.result_payload,
+            error_message: row.error_message,
+            started_at: row.started_at,
+            finished_at: row.finished_at,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+impl From<AgentJobListRow> for AgentJobListItemResponse {
+    fn from(row: AgentJobListRow) -> Self {
+        Self {
+            id: row.id,
+            novel_id: row.novel_id,
+            user_id: row.user_id,
+            job_type: row.job_type,
+            status: row.status,
+            progress_completed: row.progress_completed,
+            progress_total: row.progress_total,
+            has_result_payload: row.has_result_payload,
             error_message: row.error_message,
             started_at: row.started_at,
             finished_at: row.finished_at,
@@ -8228,6 +8279,33 @@ mod tests {
             recovered_agent_job_message("cancel_requested"),
             "服务重启时任务已处于取消请求状态，已标记为取消"
         );
+    }
+
+    #[test]
+    fn converts_agent_job_list_rows_without_payloads() {
+        let row = AgentJobListRow {
+            id: 7,
+            novel_id: 1,
+            user_id: Uuid::nil(),
+            job_type: "full_pipeline".to_string(),
+            status: "succeeded".to_string(),
+            progress_completed: 10,
+            progress_total: 10,
+            has_result_payload: true,
+            error_message: None,
+            started_at: Some(OffsetDateTime::UNIX_EPOCH),
+            finished_at: Some(OffsetDateTime::UNIX_EPOCH),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        };
+
+        let response = AgentJobListItemResponse::from(row);
+
+        assert_eq!(response.id, 7);
+        assert_eq!(response.job_type, "full_pipeline");
+        assert_eq!(response.status, "succeeded");
+        assert!(response.has_result_payload);
+        assert_eq!(response.progress_completed, response.progress_total);
     }
 
     #[test]

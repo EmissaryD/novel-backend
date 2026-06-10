@@ -493,6 +493,27 @@ pub struct AgentJobResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct AgentJobListItemResponse {
+    pub id: i32,
+    pub novel_id: i32,
+    pub user_id: uuid::Uuid,
+    pub job_type: String,
+    pub status: String,
+    pub progress_completed: i32,
+    pub progress_total: i32,
+    pub has_result_payload: bool,
+    pub error_message: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub finished_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Serialize)]
 pub struct AgentJobEventsResponse {
     pub job_id: i32,
     pub events: Vec<AgentJobEventResponse>,

@@ -18,13 +18,13 @@ use crate::{
 };
 
 use super::dto::{
-    AgentJobEventsQuery, AgentJobEventsResponse, AgentJobResponse, ChapterStateUpdateResponse,
-    CreationPipelinePreviewResponse, CreationPlanResponse, CreationRunResponse,
-    DraftChapterRequest, ExecuteNovelRevisionPlanRequest, ExecuteNovelRevisionPlanResponse,
-    ExportNovelQuery, ExportNovelResponse, PlanNovelRevisionRequest, PlanNovelRevisionResponse,
-    QaNovelRequest, QaNovelResponse, ReviseChapterRequest, ReviseChapterResponse,
-    RunChapterBatchRequest, RunChapterBatchResponse, RunCreationPipelineRequest,
-    RunCreationRequest, UpdateChapterStateRequest,
+    AgentJobEventsQuery, AgentJobEventsResponse, AgentJobListItemResponse, AgentJobResponse,
+    ChapterStateUpdateResponse, CreationPipelinePreviewResponse, CreationPlanResponse,
+    CreationRunResponse, DraftChapterRequest, ExecuteNovelRevisionPlanRequest,
+    ExecuteNovelRevisionPlanResponse, ExportNovelQuery, ExportNovelResponse,
+    PlanNovelRevisionRequest, PlanNovelRevisionResponse, QaNovelRequest, QaNovelResponse,
+    ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest, RunChapterBatchResponse,
+    RunCreationPipelineRequest, RunCreationRequest, UpdateChapterStateRequest,
 };
 
 pub async fn plan(
@@ -255,7 +255,7 @@ pub async fn list_jobs(
     current_user: CurrentUser,
     Path(novel_id): Path<i32>,
     Query(query): Query<super::dto::AgentJobsQuery>,
-) -> AppResult<Json<ApiResponse<PaginatedResponse<AgentJobResponse>>>> {
+) -> AppResult<Json<ApiResponse<PaginatedResponse<AgentJobListItemResponse>>>> {
     let result = state
         .creation_agents
         .list_jobs(current_user.user_id, novel_id, query)
