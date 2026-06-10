@@ -60,6 +60,11 @@ struct CreationRunProgress {
     stage_event_type: &'static str,
 }
 
+enum PipelineStageRun<T> {
+    Finished(T),
+    Cancelled(T),
+}
+
 impl CreationAgentService {
     pub fn new(db: PgPool, ai: AiService, model_name: String) -> Self {
         Self { db, ai, model_name }
@@ -1897,21 +1902,21 @@ impl CreationAgentService {
                 Ok(result) => {
                     let result_value = pipeline_result_value(&result)?;
                     if self.is_agent_job_cancel_requested(job_id).await? {
-                        stages.push(pipeline_stage_result(
+                        let stage_result = pipeline_stage_result(
                             CreationPipelineStep::CreationRun,
                             "cancelled",
                             format!("基础创作已取消，已完成 {} 个阶段", result.stages.len()),
                             Some(result_value),
-                        ));
-                        let response = cancelled_pipeline_response(
+                        );
+                        self.finish_full_pipeline_cancelled(
+                            job_id,
                             novel_id,
                             completed_steps,
                             failed_steps,
                             stages,
-                        );
-                        let result_payload = pipeline_result_value(&response)?;
-                        self.finish_agent_job_if_cancel_requested(job_id, Some(result_payload))
-                            .await?;
+                            stage_result,
+                        )
+                        .await?;
                         return Ok(());
                     }
                     pipeline_stage_result(
@@ -1959,7 +1964,7 @@ impl CreationAgentService {
                 )
                 .await
             {
-                Ok(Some(result)) => {
+                Ok(PipelineStageRun::Finished(result)) => {
                     let status = pipeline_batch_status(
                         result.failed_steps,
                         batch_req.continue_on_error.unwrap_or(false),
@@ -1975,11 +1980,32 @@ impl CreationAgentService {
                         Some(result_value),
                     )
                 }
+                Ok(PipelineStageRun::Cancelled(result)) => {
+                    let result_value = pipeline_result_value(&result)?;
+                    let stage_result = pipeline_stage_result(
+                        CreationPipelineStep::ChapterBatch,
+                        "cancelled",
+                        format!(
+                            "章节流水线已取消，已完成 {} 步，失败 {} 步",
+                            result.completed_steps, result.failed_steps
+                        ),
+                        Some(result_value),
+                    );
+                    self.finish_full_pipeline_cancelled(
+                        job_id,
+                        novel_id,
+                        completed_steps,
+                        failed_steps,
+                        stages,
+                        stage_result,
+                    )
+                    .await?;
+                    return Ok(());
+                }
                 Err(err) => pipeline_failed_stage_result(
                     CreationPipelineStep::ChapterBatch,
                     err.to_string(),
                 ),
-                Ok(None) => return Ok(()),
             };
             stopped = self
                 .record_pipeline_stage_result_without_progress(
@@ -2127,7 +2153,7 @@ impl CreationAgentService {
                             )
                             .await
                         {
-                            Ok(Some(result)) => {
+                            Ok(PipelineStageRun::Finished(result)) => {
                                 let status = pipeline_batch_status(
                                     result.failed_steps,
                                     revision_run_req.continue_on_error.unwrap_or(false),
@@ -2143,11 +2169,32 @@ impl CreationAgentService {
                                     Some(result_value),
                                 )
                             }
+                            Ok(PipelineStageRun::Cancelled(result)) => {
+                                let result_value = pipeline_result_value(&result)?;
+                                let stage_result = pipeline_stage_result(
+                                    CreationPipelineStep::RevisionRun,
+                                    "cancelled",
+                                    format!(
+                                        "整书修订执行已取消，已完成 {} 步，失败 {} 步",
+                                        result.completed_steps, result.failed_steps
+                                    ),
+                                    Some(result_value),
+                                );
+                                self.finish_full_pipeline_cancelled(
+                                    job_id,
+                                    novel_id,
+                                    completed_steps,
+                                    failed_steps,
+                                    stages,
+                                    stage_result,
+                                )
+                                .await?;
+                                return Ok(());
+                            }
                             Err(err) => pipeline_failed_stage_result(
                                 CreationPipelineStep::RevisionRun,
                                 err.to_string(),
                             ),
-                            Ok(None) => return Ok(()),
                         };
                         stopped = self
                             .record_pipeline_stage_result_without_progress(
@@ -2375,6 +2422,36 @@ impl CreationAgentService {
         Ok(should_stop)
     }
 
+    async fn finish_full_pipeline_cancelled(
+        &self,
+        job_id: i32,
+        novel_id: i32,
+        completed_steps: u32,
+        failed_steps: u32,
+        mut stages: Vec<CreationPipelineStageResult>,
+        stage_result: CreationPipelineStageResult,
+    ) -> AppResult<()> {
+        self.insert_agent_job_event_payload(
+            job_id,
+            "stage_finished",
+            json!({
+                "type": "stage_finished",
+                "step": stage_result.step.as_str(),
+                "title": stage_result.title,
+                "status": stage_result.status.clone(),
+                "message": stage_result.message.clone(),
+                "result": stage_result.result.clone(),
+            }),
+        )
+        .await?;
+        stages.push(stage_result);
+        let response = cancelled_pipeline_response(novel_id, completed_steps, failed_steps, stages);
+        let result_payload = pipeline_result_value(&response)?;
+        self.finish_agent_job_if_cancel_requested(job_id, Some(result_payload))
+            .await?;
+        Ok(())
+    }
+
     async fn run_pipeline_chapter_batch_stage(
         &self,
         job_id: i32,
@@ -2382,7 +2459,7 @@ impl CreationAgentService {
         novel_id: i32,
         req: RunChapterBatchRequest,
         processed_steps: &mut i32,
-    ) -> AppResult<Option<RunChapterBatchResponse>> {
+    ) -> AppResult<PipelineStageRun<RunChapterBatchResponse>> {
         self.insert_agent_job_event_payload(
             job_id,
             "stage_batch_started",
@@ -2400,11 +2477,14 @@ impl CreationAgentService {
         let mut failed_steps = 0;
 
         for chapter_index in req.start_chapter_index..=req.end_chapter_index {
-            if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
-                .await?
-            {
-                return Ok(None);
+            if self.is_agent_job_cancel_requested(job_id).await? {
+                return Ok(PipelineStageRun::Cancelled(chapter_batch_response(
+                    novel_id,
+                    &req,
+                    completed_steps,
+                    failed_steps,
+                    chapters,
+                )));
             }
 
             self.insert_pipeline_batch_event(
@@ -2430,11 +2510,14 @@ impl CreationAgentService {
             chapters.push(chapter_result);
 
             if !should_continue {
-                if self
-                    .finish_agent_job_if_cancel_requested(job_id, None)
-                    .await?
-                {
-                    return Ok(None);
+                if self.is_agent_job_cancel_requested(job_id).await? {
+                    return Ok(PipelineStageRun::Cancelled(chapter_batch_response(
+                        novel_id,
+                        &req,
+                        completed_steps,
+                        failed_steps,
+                        chapters,
+                    )));
                 }
                 break;
             }
@@ -2450,14 +2533,13 @@ impl CreationAgentService {
         )
         .await?;
 
-        Ok(Some(RunChapterBatchResponse {
+        Ok(PipelineStageRun::Finished(chapter_batch_response(
             novel_id,
-            start_chapter_index: req.start_chapter_index,
-            end_chapter_index: req.end_chapter_index,
+            &req,
             completed_steps,
             failed_steps,
             chapters,
-        }))
+        )))
     }
 
     async fn run_pipeline_revision_run_stage(
@@ -2467,7 +2549,7 @@ impl CreationAgentService {
         novel_id: i32,
         req: ExecuteNovelRevisionPlanRequest,
         processed_steps: &mut i32,
-    ) -> AppResult<Option<ExecuteNovelRevisionPlanResponse>> {
+    ) -> AppResult<PipelineStageRun<ExecuteNovelRevisionPlanResponse>> {
         let grouped_tasks = group_revision_tasks_by_chapter(&req.tasks)?;
         let task_count = grouped_tasks.values().map(Vec::len).sum::<usize>();
         self.insert_agent_job_event_payload(
@@ -2489,11 +2571,15 @@ impl CreationAgentService {
         let mut failed_steps = 0;
 
         for (chapter_index, tasks) in &grouped_tasks {
-            if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
-                .await?
-            {
-                return Ok(None);
+            if self.is_agent_job_cancel_requested(job_id).await? {
+                return Ok(PipelineStageRun::Cancelled(revision_run_response(
+                    novel_id,
+                    grouped_tasks.len(),
+                    task_count,
+                    completed_steps,
+                    failed_steps,
+                    chapters,
+                )));
             }
 
             self.insert_pipeline_batch_event(
@@ -2528,11 +2614,15 @@ impl CreationAgentService {
             chapters.push(chapter_result);
 
             if !should_continue {
-                if self
-                    .finish_agent_job_if_cancel_requested(job_id, None)
-                    .await?
-                {
-                    return Ok(None);
+                if self.is_agent_job_cancel_requested(job_id).await? {
+                    return Ok(PipelineStageRun::Cancelled(revision_run_response(
+                        novel_id,
+                        grouped_tasks.len(),
+                        task_count,
+                        completed_steps,
+                        failed_steps,
+                        chapters,
+                    )));
                 }
                 break;
             }
@@ -2548,14 +2638,14 @@ impl CreationAgentService {
         )
         .await?;
 
-        Ok(Some(ExecuteNovelRevisionPlanResponse {
+        Ok(PipelineStageRun::Finished(revision_run_response(
             novel_id,
-            planned_chapters: grouped_tasks.len(),
+            grouped_tasks.len(),
             task_count,
             completed_steps,
             failed_steps,
             chapters,
-        }))
+        )))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6156,6 +6246,41 @@ fn count_batch_steps(chapters: &[BatchChapterResult]) -> (u32, u32) {
     (completed_steps, failed_steps)
 }
 
+fn chapter_batch_response(
+    novel_id: i32,
+    req: &RunChapterBatchRequest,
+    completed_steps: u32,
+    failed_steps: u32,
+    chapters: Vec<BatchChapterResult>,
+) -> RunChapterBatchResponse {
+    RunChapterBatchResponse {
+        novel_id,
+        start_chapter_index: req.start_chapter_index,
+        end_chapter_index: req.end_chapter_index,
+        completed_steps,
+        failed_steps,
+        chapters,
+    }
+}
+
+fn revision_run_response(
+    novel_id: i32,
+    planned_chapters: usize,
+    task_count: usize,
+    completed_steps: u32,
+    failed_steps: u32,
+    chapters: Vec<BatchChapterResult>,
+) -> ExecuteNovelRevisionPlanResponse {
+    ExecuteNovelRevisionPlanResponse {
+        novel_id,
+        planned_chapters,
+        task_count,
+        completed_steps,
+        failed_steps,
+        chapters,
+    }
+}
+
 fn estimate_batch_total_steps(req: &RunChapterBatchRequest) -> i32 {
     let chapter_count = req.end_chapter_index - req.start_chapter_index + 1;
     let mut steps_per_chapter = 0;
@@ -8367,6 +8492,27 @@ mod tests {
         assert_eq!(response.failed_steps, 0);
         assert_eq!(response.stages.len(), 1);
         assert_eq!(response.stages[0].status, "cancelled");
+    }
+
+    #[test]
+    fn builds_partial_batch_responses_for_cancelled_pipeline_stages() {
+        let chapter = BatchChapterResult {
+            chapter_index: 1,
+            steps: vec![batch_step("succeeded")],
+        };
+        let batch_response = chapter_batch_response(1, &batch_request(), 1, 0, vec![chapter]);
+
+        assert_eq!(batch_response.novel_id, 1);
+        assert_eq!(batch_response.completed_steps, 1);
+        assert_eq!(batch_response.failed_steps, 0);
+        assert_eq!(batch_response.chapters.len(), 1);
+
+        let revision_response = revision_run_response(1, 3, 5, 1, 0, batch_response.chapters);
+
+        assert_eq!(revision_response.planned_chapters, 3);
+        assert_eq!(revision_response.task_count, 5);
+        assert_eq!(revision_response.completed_steps, 1);
+        assert_eq!(revision_response.chapters.len(), 1);
     }
 
     #[test]
