@@ -165,6 +165,8 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/state-update` | 从章节正文抽取事实变化并回写人物、物品、剧情点、伏笔 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/revise` | 审校并修订章节正文，写入章节版本 |
 
+后台任务由当前服务进程执行。服务启动时会自动将上次进程遗留的 `queued`、`running` 或 `cancel_requested` 任务恢复到 `failed` 或 `cancelled` 终态，并写入任务事件；需要继续执行时可调用 retry 接口重新创建任务。
+
 `run` 默认执行完整基础阶段，可通过 `stages` 限定：
 
 ```json

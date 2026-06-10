@@ -25,6 +25,10 @@ pub async fn build_app(config: AppConfig) -> AppResult<Router> {
     let session_layer = build_session_layer(&config).await?;
     let cors_layer = build_cors_layer(&config.cors)?;
     let state = Arc::new(AppState::new(config.clone(), db));
+    let recovered_jobs = state.creation_agents.recover_interrupted_jobs().await?;
+    if recovered_jobs > 0 {
+        tracing::warn!(recovered_jobs, "recovered interrupted agent jobs");
+    }
 
     Ok(app_router(state)
         .layer(session_layer)

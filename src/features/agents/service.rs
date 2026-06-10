@@ -972,6 +972,53 @@ impl CreationAgentService {
         Ok(job.into())
     }
 
+    pub async fn recover_interrupted_jobs(&self) -> AppResult<u64> {
+        let rows = sqlx::query_as::<_, RecoveredAgentJobRow>(
+            r#"WITH interrupted AS (
+                   SELECT id, status AS previous_status
+                   FROM agent_jobs
+                   WHERE status IN ('queued', 'running', 'cancel_requested')
+               ),
+               updated AS (
+                   UPDATE agent_jobs AS jobs
+                   SET status = CASE
+                           WHEN jobs.status = 'cancel_requested' THEN 'cancelled'
+                           ELSE 'failed'
+                       END,
+                       error_message = CASE
+                           WHEN jobs.status = 'cancel_requested' THEN '服务重启时任务已处于取消请求状态，已标记为取消'
+                           ELSE '服务重启导致后台任务中断，请重试'
+                       END,
+                       finished_at = COALESCE(jobs.finished_at, NOW())
+                   FROM interrupted
+                   WHERE jobs.id = interrupted.id
+                   RETURNING jobs.id, interrupted.previous_status, jobs.status
+               )
+               SELECT id, previous_status, status FROM updated"#,
+        )
+        .fetch_all(&self.db)
+        .await?;
+
+        for row in &rows {
+            let expected_status =
+                recovered_agent_job_status(&row.previous_status).unwrap_or(row.status.as_str());
+            let event_type = recovered_agent_job_event_type(expected_status);
+            self.insert_agent_job_event_payload(
+                row.id,
+                event_type,
+                json!({
+                    "type": event_type,
+                    "previous_status": row.previous_status,
+                    "status": row.status,
+                    "message": recovered_agent_job_message(&row.previous_status),
+                }),
+            )
+            .await?;
+        }
+
+        Ok(rows.len() as u64)
+    }
+
     pub async fn create_creation_run_job(
         &self,
         user_id: Uuid,
@@ -5107,6 +5154,13 @@ struct AgentJobRow {
     updated_at: OffsetDateTime,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct RecoveredAgentJobRow {
+    id: i32,
+    previous_status: String,
+    status: String,
+}
+
 impl From<AgentJobRow> for AgentJobResponse {
     fn from(row: AgentJobRow) -> Self {
         Self {
@@ -6368,6 +6422,30 @@ fn is_terminal_agent_job_status(status: &str) -> bool {
 
 fn is_retryable_agent_job_status(status: &str) -> bool {
     matches!(status, "failed" | "completed_with_errors" | "cancelled")
+}
+
+fn recovered_agent_job_status(previous_status: &str) -> Option<&'static str> {
+    match previous_status {
+        "queued" | "running" => Some("failed"),
+        "cancel_requested" => Some("cancelled"),
+        _ => None,
+    }
+}
+
+fn recovered_agent_job_event_type(status: &str) -> &'static str {
+    if status == "cancelled" {
+        "cancelled"
+    } else {
+        "error"
+    }
+}
+
+fn recovered_agent_job_message(previous_status: &str) -> &'static str {
+    if previous_status == "cancel_requested" {
+        "服务重启时任务已处于取消请求状态，已标记为取消"
+    } else {
+        "服务重启导致后台任务中断，请重试"
+    }
 }
 
 fn batch_event_type(event: &BatchChapterEvent) -> &'static str {
@@ -8125,6 +8203,31 @@ mod tests {
         assert!(is_retryable_agent_job_status("cancelled"));
         assert!(!is_retryable_agent_job_status("succeeded"));
         assert!(!is_retryable_agent_job_status("running"));
+    }
+
+    #[test]
+    fn maps_interrupted_agent_job_recovery_statuses() {
+        assert_eq!(recovered_agent_job_status("queued"), Some("failed"));
+        assert_eq!(recovered_agent_job_status("running"), Some("failed"));
+        assert_eq!(
+            recovered_agent_job_status("cancel_requested"),
+            Some("cancelled")
+        );
+        assert_eq!(recovered_agent_job_status("succeeded"), None);
+    }
+
+    #[test]
+    fn maps_interrupted_agent_job_recovery_events() {
+        assert_eq!(recovered_agent_job_event_type("failed"), "error");
+        assert_eq!(recovered_agent_job_event_type("cancelled"), "cancelled");
+        assert_eq!(
+            recovered_agent_job_message("running"),
+            "服务重启导致后台任务中断，请重试"
+        );
+        assert_eq!(
+            recovered_agent_job_message("cancel_requested"),
+            "服务重启时任务已处于取消请求状态，已标记为取消"
+        );
     }
 
     #[test]
