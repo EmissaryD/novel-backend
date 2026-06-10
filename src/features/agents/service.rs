@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use ::time::OffsetDateTime;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use tokio::{
     sync::mpsc,
     time::{self, Duration},
@@ -929,6 +929,9 @@ impl CreationAgentService {
         let progress_total = estimate_batch_total_steps(&req);
         let request_payload = serde_json::to_value(&req)
             .map_err(|err| AppError::internal(format!("任务请求序列化失败: {err}")))?;
+        let mut tx = self
+            .begin_writing_agent_job_insert(user_id, novel_id)
+            .await?;
         let job = sqlx::query_as::<_, AgentJobRow>(
             r#"INSERT INTO agent_jobs
                (novel_id, user_id, job_type, status, progress_completed, progress_total, request_payload)
@@ -939,8 +942,9 @@ impl CreationAgentService {
         .bind(user_id)
         .bind(progress_total)
         .bind(request_payload)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let job_id = job.id;
         let service = self.clone();
@@ -1033,6 +1037,9 @@ impl CreationAgentService {
         let progress_total = count_unique_stages(&stages) as i32;
         let request_payload = serde_json::to_value(&req)
             .map_err(|err| AppError::internal(format!("任务请求序列化失败: {err}")))?;
+        let mut tx = self
+            .begin_writing_agent_job_insert(user_id, novel_id)
+            .await?;
         let job = sqlx::query_as::<_, AgentJobRow>(
             r#"INSERT INTO agent_jobs
                (novel_id, user_id, job_type, status, progress_completed, progress_total, request_payload)
@@ -1043,8 +1050,9 @@ impl CreationAgentService {
         .bind(user_id)
         .bind(progress_total)
         .bind(request_payload)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let job_id = job.id;
         let service = self.clone();
@@ -1093,6 +1101,9 @@ impl CreationAgentService {
         let progress_total = estimate_creation_pipeline_total_steps(&novel, &req)?;
         let request_payload = serde_json::to_value(&req)
             .map_err(|err| AppError::internal(format!("任务请求序列化失败: {err}")))?;
+        let mut tx = self
+            .begin_writing_agent_job_insert(user_id, novel_id)
+            .await?;
         let job = sqlx::query_as::<_, AgentJobRow>(
             r#"INSERT INTO agent_jobs
                (novel_id, user_id, job_type, status, progress_completed, progress_total, request_payload)
@@ -1103,8 +1114,9 @@ impl CreationAgentService {
         .bind(user_id)
         .bind(progress_total)
         .bind(request_payload)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let job_id = job.id;
         let service = self.clone();
@@ -1304,6 +1316,9 @@ impl CreationAgentService {
         let progress_total = estimate_revision_run_total_steps(grouped_tasks.len(), &req).max(1);
         let request_payload = serde_json::to_value(&req)
             .map_err(|err| AppError::internal(format!("任务请求序列化失败: {err}")))?;
+        let mut tx = self
+            .begin_writing_agent_job_insert(user_id, novel_id)
+            .await?;
         let job = sqlx::query_as::<_, AgentJobRow>(
             r#"INSERT INTO agent_jobs
                (novel_id, user_id, job_type, status, progress_completed, progress_total, request_payload)
@@ -1314,8 +1329,9 @@ impl CreationAgentService {
         .bind(user_id)
         .bind(progress_total)
         .bind(request_payload)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let job_id = job.id;
         let service = self.clone();
@@ -3249,6 +3265,17 @@ impl CreationAgentService {
         .fetch_optional(&self.db)
         .await?
         .ok_or_else(|| AppError::not_found("任务不存在"))
+    }
+
+    async fn begin_writing_agent_job_insert(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+    ) -> AppResult<Transaction<'_, Postgres>> {
+        let mut tx = self.db.begin().await?;
+        lock_agent_job_writer_slot(&mut tx, novel_id).await?;
+        ensure_no_active_writing_agent_job(&mut tx, user_id, novel_id).await?;
+        Ok(tx)
     }
 
     async fn mark_agent_job_running(&self, job_id: i32) -> AppResult<bool> {
@@ -5192,6 +5219,13 @@ struct AgentJobListRow {
     updated_at: OffsetDateTime,
 }
 
+#[derive(Debug, sqlx::FromRow)]
+struct ActiveWritingAgentJobRow {
+    id: i32,
+    job_type: String,
+    status: String,
+}
+
 impl From<AgentJobRow> for AgentJobResponse {
     fn from(row: AgentJobRow) -> Self {
         Self {
@@ -5252,6 +5286,48 @@ impl From<AgentJobEventRow> for AgentJobEventResponse {
             created_at: row.created_at,
         }
     }
+}
+
+async fn lock_agent_job_writer_slot(
+    tx: &mut Transaction<'_, Postgres>,
+    novel_id: i32,
+) -> AppResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(20260315_i32)
+        .bind(novel_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn ensure_no_active_writing_agent_job(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    novel_id: i32,
+) -> AppResult<()> {
+    let active = sqlx::query_as::<_, ActiveWritingAgentJobRow>(
+        r#"SELECT id, job_type, status
+           FROM agent_jobs
+           WHERE novel_id = $1
+             AND user_id = $2
+             AND status IN ('queued', 'running', 'cancel_requested')
+             AND job_type IN ('creation_run', 'chapter_batch', 'revision_run', 'full_pipeline')
+           ORDER BY created_at DESC, id DESC
+           LIMIT 1"#,
+    )
+    .bind(novel_id)
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    if let Some(active) = active {
+        debug_assert!(is_writing_agent_job_type(&active.job_type));
+        return Err(AppError::conflict(active_writing_agent_job_message(
+            &active,
+        )));
+    }
+
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -6473,6 +6549,20 @@ fn is_terminal_agent_job_status(status: &str) -> bool {
 
 fn is_retryable_agent_job_status(status: &str) -> bool {
     matches!(status, "failed" | "completed_with_errors" | "cancelled")
+}
+
+fn is_writing_agent_job_type(job_type: &str) -> bool {
+    matches!(
+        job_type,
+        "creation_run" | "chapter_batch" | "revision_run" | "full_pipeline"
+    )
+}
+
+fn active_writing_agent_job_message(active: &ActiveWritingAgentJobRow) -> String {
+    format!(
+        "当前小说已有写入型后台任务正在执行：{}#{}（{}），请等待完成或取消后重试",
+        active.job_type, active.id, active.status
+    )
 }
 
 fn recovered_agent_job_status(previous_status: &str) -> Option<&'static str> {
@@ -8254,6 +8344,31 @@ mod tests {
         assert!(is_retryable_agent_job_status("cancelled"));
         assert!(!is_retryable_agent_job_status("succeeded"));
         assert!(!is_retryable_agent_job_status("running"));
+    }
+
+    #[test]
+    fn detects_writing_agent_job_types() {
+        assert!(is_writing_agent_job_type("creation_run"));
+        assert!(is_writing_agent_job_type("chapter_batch"));
+        assert!(is_writing_agent_job_type("revision_run"));
+        assert!(is_writing_agent_job_type("full_pipeline"));
+        assert!(!is_writing_agent_job_type("novel_qa"));
+        assert!(!is_writing_agent_job_type("revision_plan"));
+    }
+
+    #[test]
+    fn formats_active_writing_agent_job_conflict_message() {
+        let active = ActiveWritingAgentJobRow {
+            id: 42,
+            job_type: "full_pipeline".to_string(),
+            status: "running".to_string(),
+        };
+
+        let message = active_writing_agent_job_message(&active);
+
+        assert!(message.contains("full_pipeline#42"));
+        assert!(message.contains("running"));
+        assert!(message.contains("取消后重试"));
     }
 
     #[test]
