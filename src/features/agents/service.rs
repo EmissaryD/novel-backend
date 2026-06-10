@@ -1896,6 +1896,24 @@ impl CreationAgentService {
             {
                 Ok(result) => {
                     let result_value = pipeline_result_value(&result)?;
+                    if self.is_agent_job_cancel_requested(job_id).await? {
+                        stages.push(pipeline_stage_result(
+                            CreationPipelineStep::CreationRun,
+                            "cancelled",
+                            format!("基础创作已取消，已完成 {} 个阶段", result.stages.len()),
+                            Some(result_value),
+                        ));
+                        let response = cancelled_pipeline_response(
+                            novel_id,
+                            completed_steps,
+                            failed_steps,
+                            stages,
+                        );
+                        let result_payload = pipeline_result_value(&response)?;
+                        self.finish_agent_job_if_cancel_requested(job_id, Some(result_payload))
+                            .await?;
+                        return Ok(());
+                    }
                     pipeline_stage_result(
                         CreationPipelineStep::CreationRun,
                         "succeeded",
@@ -2412,6 +2430,12 @@ impl CreationAgentService {
             chapters.push(chapter_result);
 
             if !should_continue {
+                if self
+                    .finish_agent_job_if_cancel_requested(job_id, None)
+                    .await?
+                {
+                    return Ok(None);
+                }
                 break;
             }
         }
@@ -2504,6 +2528,12 @@ impl CreationAgentService {
             chapters.push(chapter_result);
 
             if !should_continue {
+                if self
+                    .finish_agent_job_if_cancel_requested(job_id, None)
+                    .await?
+                {
+                    return Ok(None);
+                }
                 break;
             }
         }
@@ -6648,6 +6678,21 @@ fn pipeline_failed_stage_result(
     pipeline_stage_result(step, "failed", message, None)
 }
 
+fn cancelled_pipeline_response(
+    novel_id: i32,
+    completed_steps: u32,
+    failed_steps: u32,
+    stages: Vec<CreationPipelineStageResult>,
+) -> CreationPipelineResponse {
+    CreationPipelineResponse {
+        novel_id,
+        status: "cancelled".to_string(),
+        completed_steps,
+        failed_steps,
+        stages,
+    }
+}
+
 fn pipeline_batch_status(failed_steps: u32, continue_on_error: bool) -> &'static str {
     if failed_steps == 0 {
         "succeeded"
@@ -6662,6 +6707,9 @@ fn pipeline_response_status(
     stages: &[CreationPipelineStageResult],
     continue_on_error: bool,
 ) -> &'static str {
+    if stages.iter().any(|stage| stage.status == "cancelled") {
+        return "cancelled";
+    }
     let has_failed_stage = stages.iter().any(|stage| stage.status == "failed");
     let has_error_stage = stages
         .iter()
@@ -8286,6 +8334,39 @@ mod tests {
             pipeline_response_status(&stages, false),
             "completed_with_errors"
         );
+    }
+
+    #[test]
+    fn marks_pipeline_cancelled_when_any_stage_is_cancelled() {
+        let stages = vec![pipeline_stage_result(
+            CreationPipelineStep::CreationRun,
+            "cancelled",
+            "cancelled",
+            None,
+        )];
+
+        assert_eq!(pipeline_response_status(&stages, false), "cancelled");
+    }
+
+    #[test]
+    fn builds_cancelled_pipeline_response_with_partial_stages() {
+        let response = cancelled_pipeline_response(
+            1,
+            2,
+            0,
+            vec![pipeline_stage_result(
+                CreationPipelineStep::CreationRun,
+                "cancelled",
+                "基础创作已取消",
+                None,
+            )],
+        );
+
+        assert_eq!(response.status, "cancelled");
+        assert_eq!(response.completed_steps, 2);
+        assert_eq!(response.failed_steps, 0);
+        assert_eq!(response.stages.len(), 1);
+        assert_eq!(response.stages[0].status, "cancelled");
     }
 
     #[test]
