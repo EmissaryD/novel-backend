@@ -1734,12 +1734,17 @@ impl CreationAgentService {
             self.insert_pipeline_stage_started(job_id, CreationPipelineStep::ChapterBatch)
                 .await?;
             let batch_req = effective_pipeline_chapter_batch_request(&novel, &req)?;
-            let progress_weight = estimate_batch_total_steps(&batch_req);
             let stage_result = match self
-                .run_chapter_batch(user_id, novel_id, batch_req.clone())
+                .run_pipeline_chapter_batch_stage(
+                    job_id,
+                    user_id,
+                    novel_id,
+                    batch_req.clone(),
+                    &mut processed_steps,
+                )
                 .await
             {
-                Ok(result) => {
+                Ok(Some(result)) => {
                     let status = pipeline_batch_status(
                         result.failed_steps,
                         batch_req.continue_on_error.unwrap_or(false),
@@ -1759,16 +1764,15 @@ impl CreationAgentService {
                     CreationPipelineStep::ChapterBatch,
                     err.to_string(),
                 ),
+                Ok(None) => return Ok(()),
             };
             stopped = self
-                .record_pipeline_stage_result(
+                .record_pipeline_stage_result_without_progress(
                     job_id,
                     stage_result,
-                    progress_weight,
                     continue_on_error,
                     &mut completed_steps,
                     &mut failed_steps,
-                    &mut processed_steps,
                     &mut stages,
                 )
                 .await?;
@@ -1877,17 +1881,38 @@ impl CreationAgentService {
                 match effective_pipeline_revision_run_request(&req, revision_plan_result.as_ref())?
                 {
                     Some(revision_run_req) => {
-                        let progress_weight = if req.revision_run_request.is_some() {
-                            let grouped = group_revision_tasks_by_chapter(&revision_run_req.tasks)?;
-                            estimate_revision_run_total_steps(grouped.len(), &revision_run_req)
-                        } else {
-                            1
-                        };
+                        let progress_weight =
+                            pipeline_revision_run_progress_weight(&revision_run_req)?;
+                        let progress_delta =
+                            deferred_pipeline_revision_run_progress_delta(&req, progress_weight);
+                        if progress_delta > 0 {
+                            self.increment_agent_job_progress_total(job_id, progress_delta)
+                                .await?;
+                            self.insert_agent_job_event_payload(
+                                job_id,
+                                "progress_total_adjusted",
+                                json!({
+                                    "type": "progress_total_adjusted",
+                                    "step": CreationPipelineStep::RevisionRun.as_str(),
+                                    "title": CreationPipelineStep::RevisionRun.title(),
+                                    "previous_progress_weight": 1,
+                                    "progress_weight": progress_weight,
+                                    "delta": progress_delta,
+                                }),
+                            )
+                            .await?;
+                        }
                         let stage_result = match self
-                            .execute_revision_plan(user_id, novel_id, revision_run_req.clone())
+                            .run_pipeline_revision_run_stage(
+                                job_id,
+                                user_id,
+                                novel_id,
+                                revision_run_req.clone(),
+                                &mut processed_steps,
+                            )
                             .await
                         {
-                            Ok(result) => {
+                            Ok(Some(result)) => {
                                 let status = pipeline_batch_status(
                                     result.failed_steps,
                                     revision_run_req.continue_on_error.unwrap_or(false),
@@ -1907,16 +1932,15 @@ impl CreationAgentService {
                                 CreationPipelineStep::RevisionRun,
                                 err.to_string(),
                             ),
+                            Ok(None) => return Ok(()),
                         };
                         stopped = self
-                            .record_pipeline_stage_result(
+                            .record_pipeline_stage_result_without_progress(
                                 job_id,
                                 stage_result,
-                                progress_weight,
                                 continue_on_error,
                                 &mut completed_steps,
                                 &mut failed_steps,
-                                &mut processed_steps,
                                 &mut stages,
                             )
                             .await?;
@@ -2089,6 +2113,292 @@ impl CreationAgentService {
         .await?;
         stages.push(result);
         Ok(should_stop)
+    }
+
+    async fn record_pipeline_stage_result_without_progress(
+        &self,
+        job_id: i32,
+        result: CreationPipelineStageResult,
+        continue_on_error: bool,
+        completed_steps: &mut u32,
+        failed_steps: &mut u32,
+        stages: &mut Vec<CreationPipelineStageResult>,
+    ) -> AppResult<bool> {
+        let should_stop = result.status == "failed" && !continue_on_error;
+        if matches!(result.status.as_str(), "failed" | "completed_with_errors") {
+            *failed_steps += 1;
+        }
+        if result.status == "failed" {
+            self.insert_agent_job_event_payload(
+                job_id,
+                "error",
+                json!({
+                    "type": "error",
+                    "step": result.step.as_str(),
+                    "message": result.message.clone(),
+                }),
+            )
+            .await?;
+        } else {
+            *completed_steps += 1;
+        }
+
+        self.insert_agent_job_event_payload(
+            job_id,
+            "stage_finished",
+            json!({
+                "type": "stage_finished",
+                "step": result.step.as_str(),
+                "title": result.title,
+                "status": result.status.clone(),
+                "message": result.message.clone(),
+                "result": result.result.clone(),
+            }),
+        )
+        .await?;
+        stages.push(result);
+        Ok(should_stop)
+    }
+
+    async fn run_pipeline_chapter_batch_stage(
+        &self,
+        job_id: i32,
+        user_id: Uuid,
+        novel_id: i32,
+        req: RunChapterBatchRequest,
+        processed_steps: &mut i32,
+    ) -> AppResult<Option<RunChapterBatchResponse>> {
+        self.insert_agent_job_event_payload(
+            job_id,
+            "stage_batch_started",
+            json!({
+                "type": "stage_batch_started",
+                "step": CreationPipelineStep::ChapterBatch.as_str(),
+                "start_chapter_index": req.start_chapter_index,
+                "end_chapter_index": req.end_chapter_index,
+            }),
+        )
+        .await?;
+
+        let mut chapters = Vec::new();
+        let mut completed_steps = 0;
+        let mut failed_steps = 0;
+
+        for chapter_index in req.start_chapter_index..=req.end_chapter_index {
+            if self
+                .finish_agent_job_if_cancel_requested(job_id, None)
+                .await?
+            {
+                return Ok(None);
+            }
+
+            self.insert_pipeline_batch_event(
+                job_id,
+                CreationPipelineStep::ChapterBatch,
+                &BatchChapterEvent::ChapterStarted { chapter_index },
+            )
+            .await?;
+
+            let (chapter_result, should_continue) = self
+                .run_batch_chapter_steps(user_id, novel_id, chapter_index, &req)
+                .await;
+
+            self.record_pipeline_batch_chapter_result(
+                job_id,
+                CreationPipelineStep::ChapterBatch,
+                &chapter_result,
+                &mut completed_steps,
+                &mut failed_steps,
+                processed_steps,
+            )
+            .await?;
+            chapters.push(chapter_result);
+
+            if !should_continue {
+                break;
+            }
+        }
+
+        self.insert_pipeline_batch_event(
+            job_id,
+            CreationPipelineStep::ChapterBatch,
+            &BatchChapterEvent::Finished {
+                completed_steps,
+                failed_steps,
+            },
+        )
+        .await?;
+
+        Ok(Some(RunChapterBatchResponse {
+            novel_id,
+            start_chapter_index: req.start_chapter_index,
+            end_chapter_index: req.end_chapter_index,
+            completed_steps,
+            failed_steps,
+            chapters,
+        }))
+    }
+
+    async fn run_pipeline_revision_run_stage(
+        &self,
+        job_id: i32,
+        user_id: Uuid,
+        novel_id: i32,
+        req: ExecuteNovelRevisionPlanRequest,
+        processed_steps: &mut i32,
+    ) -> AppResult<Option<ExecuteNovelRevisionPlanResponse>> {
+        let grouped_tasks = group_revision_tasks_by_chapter(&req.tasks)?;
+        let task_count = grouped_tasks.values().map(Vec::len).sum::<usize>();
+        self.insert_agent_job_event_payload(
+            job_id,
+            "stage_batch_started",
+            json!({
+                "type": "stage_batch_started",
+                "step": CreationPipelineStep::RevisionRun.as_str(),
+                "planned_chapters": grouped_tasks.len(),
+                "task_count": task_count,
+                "chapter_indexes": grouped_tasks.keys().copied().collect::<Vec<_>>(),
+                "state_update_after_revision": req.state_update_after_revision.unwrap_or(false),
+            }),
+        )
+        .await?;
+
+        let mut chapters = Vec::new();
+        let mut completed_steps = 0;
+        let mut failed_steps = 0;
+
+        for (chapter_index, tasks) in &grouped_tasks {
+            if self
+                .finish_agent_job_if_cancel_requested(job_id, None)
+                .await?
+            {
+                return Ok(None);
+            }
+
+            self.insert_pipeline_batch_event(
+                job_id,
+                CreationPipelineStep::RevisionRun,
+                &BatchChapterEvent::ChapterStarted {
+                    chapter_index: *chapter_index,
+                },
+            )
+            .await?;
+
+            let (chapter_result, should_continue) = self
+                .run_revision_plan_chapter(user_id, novel_id, *chapter_index, tasks, &req)
+                .await;
+
+            self.record_pipeline_batch_chapter_result(
+                job_id,
+                CreationPipelineStep::RevisionRun,
+                &chapter_result,
+                &mut completed_steps,
+                &mut failed_steps,
+                processed_steps,
+            )
+            .await?;
+            chapters.push(chapter_result);
+
+            if !should_continue {
+                break;
+            }
+        }
+
+        self.insert_pipeline_batch_event(
+            job_id,
+            CreationPipelineStep::RevisionRun,
+            &BatchChapterEvent::Finished {
+                completed_steps,
+                failed_steps,
+            },
+        )
+        .await?;
+
+        Ok(Some(ExecuteNovelRevisionPlanResponse {
+            novel_id,
+            planned_chapters: grouped_tasks.len(),
+            task_count,
+            completed_steps,
+            failed_steps,
+            chapters,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_pipeline_batch_chapter_result(
+        &self,
+        job_id: i32,
+        pipeline_step: CreationPipelineStep,
+        chapter_result: &BatchChapterResult,
+        completed_steps: &mut u32,
+        failed_steps: &mut u32,
+        processed_steps: &mut i32,
+    ) -> AppResult<()> {
+        for result in &chapter_result.steps {
+            if result.status == "succeeded" {
+                *completed_steps += 1;
+            } else if result.status == "failed" {
+                *failed_steps += 1;
+                self.insert_pipeline_batch_event(
+                    job_id,
+                    pipeline_step,
+                    &BatchChapterEvent::Error {
+                        chapter_index: Some(chapter_result.chapter_index),
+                        step: Some(result.step),
+                        message: result.message.clone(),
+                    },
+                )
+                .await?;
+            }
+
+            *processed_steps += 1;
+            self.update_agent_job_progress(job_id, *processed_steps)
+                .await?;
+            self.insert_pipeline_batch_event(
+                job_id,
+                pipeline_step,
+                &BatchChapterEvent::StepFinished {
+                    chapter_index: chapter_result.chapter_index,
+                    result: result.clone(),
+                },
+            )
+            .await?;
+        }
+
+        self.insert_pipeline_batch_event(
+            job_id,
+            pipeline_step,
+            &BatchChapterEvent::ChapterFinished {
+                chapter_index: chapter_result.chapter_index,
+                steps: chapter_result.steps.clone(),
+            },
+        )
+        .await
+    }
+
+    async fn insert_pipeline_batch_event(
+        &self,
+        job_id: i32,
+        pipeline_step: CreationPipelineStep,
+        event: &BatchChapterEvent,
+    ) -> AppResult<()> {
+        let mut payload = pipeline_result_value(event)?;
+        if let Some(object) = payload.as_object_mut() {
+            object.insert(
+                "pipeline_step".to_string(),
+                Value::String(pipeline_step.as_str().to_string()),
+            );
+            object.insert(
+                "pipeline_step_title".to_string(),
+                Value::String(pipeline_step.title().to_string()),
+            );
+        }
+        self.insert_agent_job_event_payload(
+            job_id,
+            pipeline_batch_event_type(pipeline_step, event),
+            payload,
+        )
+        .await
     }
 
     async fn execute_creation_run_job(
@@ -2961,6 +3271,19 @@ impl CreationAgentService {
         .bind(progress_completed)
         .execute(&self.db)
         .await?;
+        Ok(())
+    }
+
+    async fn increment_agent_job_progress_total(&self, job_id: i32, delta: i32) -> AppResult<()> {
+        if delta <= 0 {
+            return Ok(());
+        }
+
+        sqlx::query("UPDATE agent_jobs SET progress_total = progress_total + $2 WHERE id = $1")
+            .bind(job_id)
+            .bind(delta)
+            .execute(&self.db)
+            .await?;
         Ok(())
     }
 
@@ -5490,6 +5813,22 @@ fn estimate_revision_run_total_steps(
     chapter_count as i32 * steps_per_chapter
 }
 
+fn pipeline_revision_run_progress_weight(req: &ExecuteNovelRevisionPlanRequest) -> AppResult<i32> {
+    let grouped = group_revision_tasks_by_chapter(&req.tasks)?;
+    Ok(estimate_revision_run_total_steps(grouped.len(), req).max(1))
+}
+
+fn deferred_pipeline_revision_run_progress_delta(
+    req: &RunCreationPipelineRequest,
+    progress_weight: i32,
+) -> i32 {
+    if req.revision_run_request.is_some() || progress_weight <= 1 {
+        0
+    } else {
+        progress_weight - 1
+    }
+}
+
 fn creation_pipeline_step_enabled(
     req: &RunCreationPipelineRequest,
     step: CreationPipelineStep,
@@ -5812,8 +6151,7 @@ fn estimate_creation_pipeline_total_steps(
     }
     if creation_pipeline_step_enabled(req, CreationPipelineStep::RevisionRun) {
         total += if let Some(revision_req) = req.revision_run_request.as_ref() {
-            let grouped = group_revision_tasks_by_chapter(&revision_req.tasks)?;
-            estimate_revision_run_total_steps(grouped.len(), revision_req)
+            pipeline_revision_run_progress_weight(revision_req)?
         } else {
             1
         };
@@ -5882,10 +6220,9 @@ fn preview_creation_pipeline(
 
     if creation_pipeline_step_enabled(req, CreationPipelineStep::RevisionRun) {
         if let Some(revision_req) = req.revision_run_request.as_ref() {
-            let grouped = group_revision_tasks_by_chapter(&revision_req.tasks)?;
             stages.push(pipeline_preview_stage(
                 CreationPipelineStep::RevisionRun,
-                estimate_revision_run_total_steps(grouped.len(), revision_req),
+                pipeline_revision_run_progress_weight(revision_req)?,
                 "ready",
                 "将使用请求中提供的修订任务直接执行逐章修订",
                 Some(pipeline_result_value(revision_req)?),
@@ -6041,6 +6378,17 @@ fn batch_event_type(event: &BatchChapterEvent) -> &'static str {
         BatchChapterEvent::ChapterFinished { .. } => "chapter_finished",
         BatchChapterEvent::Error { .. } => "error",
         BatchChapterEvent::Finished { .. } => "finished",
+    }
+}
+
+fn pipeline_batch_event_type(
+    _pipeline_step: CreationPipelineStep,
+    event: &BatchChapterEvent,
+) -> &'static str {
+    match event {
+        BatchChapterEvent::Started { .. } => "stage_batch_started",
+        BatchChapterEvent::Finished { .. } => "stage_batch_finished",
+        _ => batch_event_type(event),
     }
 }
 
@@ -7328,6 +7676,38 @@ mod tests {
     }
 
     #[test]
+    fn computes_pipeline_revision_run_progress_weight() {
+        let mut req = revision_run_request();
+        req.tasks.push(revision_task(3, "问题二", "目标二"));
+        assert_eq!(pipeline_revision_run_progress_weight(&req).unwrap(), 2);
+
+        req.state_update_after_revision = Some(true);
+        assert_eq!(pipeline_revision_run_progress_weight(&req).unwrap(), 4);
+    }
+
+    #[test]
+    fn computes_deferred_pipeline_revision_run_progress_delta() {
+        let mut pipeline_req = pipeline_request();
+        let mut revision_req = revision_run_request();
+        revision_req
+            .tasks
+            .push(revision_task(3, "问题二", "目标二"));
+        revision_req.state_update_after_revision = Some(true);
+        let progress_weight = pipeline_revision_run_progress_weight(&revision_req).unwrap();
+
+        assert_eq!(
+            deferred_pipeline_revision_run_progress_delta(&pipeline_req, progress_weight),
+            3
+        );
+
+        pipeline_req.revision_run_request = Some(revision_req);
+        assert_eq!(
+            deferred_pipeline_revision_run_progress_delta(&pipeline_req, progress_weight),
+            0
+        );
+    }
+
+    #[test]
     fn defaults_creation_pipeline_steps() {
         let req = pipeline_request();
 
@@ -7745,6 +8125,38 @@ mod tests {
         assert!(is_retryable_agent_job_status("cancelled"));
         assert!(!is_retryable_agent_job_status("succeeded"));
         assert!(!is_retryable_agent_job_status("running"));
+    }
+
+    #[test]
+    fn maps_pipeline_batch_event_types() {
+        assert_eq!(
+            pipeline_batch_event_type(
+                CreationPipelineStep::ChapterBatch,
+                &BatchChapterEvent::Started {
+                    novel_id: 1,
+                    start_chapter_index: 1,
+                    end_chapter_index: 2,
+                },
+            ),
+            "stage_batch_started"
+        );
+        assert_eq!(
+            pipeline_batch_event_type(
+                CreationPipelineStep::RevisionRun,
+                &BatchChapterEvent::ChapterStarted { chapter_index: 2 },
+            ),
+            "chapter_started"
+        );
+        assert_eq!(
+            pipeline_batch_event_type(
+                CreationPipelineStep::RevisionRun,
+                &BatchChapterEvent::Finished {
+                    completed_steps: 2,
+                    failed_steps: 0,
+                },
+            ),
+            "stage_batch_finished"
+        );
     }
 
     #[test]
