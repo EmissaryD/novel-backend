@@ -158,7 +158,7 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}` | 查询后台任务状态、进度和结果 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/cancel` | 取消排队中或运行中的后台任务 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/retry` | 基于原请求重试失败、部分失败或已取消的后台任务 |
-| GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/events` | 查询后台任务事件流，可用 `after_event_id` 增量拉取 |
+| GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/events` | 查询后台任务事件流，可用 `after_event_id` 增量拉取，并返回 `next_after_event_id` / `has_more` 游标元数据 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/events/stream` | 以 SSE 实时推送后台任务事件，任务结束后自动关闭 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/draft` | 基于当前 story bible 和章节纲生成单章正文 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/qa` | 检查章节连续性、人物动机、物品状态、剧情点、伏笔和文风一致性 |

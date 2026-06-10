@@ -516,6 +516,10 @@ pub struct AgentJobListItemResponse {
 #[derive(Debug, Serialize)]
 pub struct AgentJobEventsResponse {
     pub job_id: i32,
+    pub after_event_id: i32,
+    pub limit: i64,
+    pub next_after_event_id: i32,
+    pub has_more: bool,
     pub events: Vec<AgentJobEventResponse>,
 }
 

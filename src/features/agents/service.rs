@@ -1596,11 +1596,19 @@ impl CreationAgentService {
         self.find_owned_agent_job(user_id, novel_id, job_id).await?;
         let after_event_id = query.after_event_id.unwrap_or(0).max(0);
         let limit = query.limit.unwrap_or(100).clamp(1, 500);
-        let events = self
-            .load_agent_job_events_after(job_id, after_event_id, limit)
+        let (events, has_more) = self
+            .load_agent_job_events_page_after(job_id, after_event_id, limit)
             .await?;
+        let next_after_event_id = next_agent_job_event_cursor(after_event_id, &events);
 
-        Ok(AgentJobEventsResponse { job_id, events })
+        Ok(AgentJobEventsResponse {
+            job_id,
+            after_event_id,
+            limit,
+            next_after_event_id,
+            has_more,
+            events,
+        })
     }
 
     pub async fn stream_job_events(
@@ -1681,6 +1689,34 @@ impl CreationAgentService {
         .collect();
 
         Ok(events)
+    }
+
+    async fn load_agent_job_events_page_after(
+        &self,
+        job_id: i32,
+        after_event_id: i32,
+        limit: i64,
+    ) -> AppResult<(Vec<AgentJobEventResponse>, bool)> {
+        let mut events: Vec<AgentJobEventResponse> = sqlx::query_as::<_, AgentJobEventRow>(
+            r#"SELECT * FROM agent_job_events
+               WHERE job_id = $1 AND id > $2
+               ORDER BY id
+               LIMIT $3"#,
+        )
+        .bind(job_id)
+        .bind(after_event_id)
+        .bind(limit + 1)
+        .fetch_all(&self.db)
+        .await?
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        let has_more = events.len() as i64 > limit;
+        if has_more {
+            events.truncate(limit as usize);
+        }
+
+        Ok((events, has_more))
     }
 
     async fn send_agent_job_events_after(
@@ -6528,6 +6564,10 @@ fn stream_error_agent_job_event(
     }
 }
 
+fn next_agent_job_event_cursor(after_event_id: i32, events: &[AgentJobEventResponse]) -> i32 {
+    events.last().map_or(after_event_id, |event| event.id)
+}
+
 fn cancellable_agent_job_target_status(status: &str) -> Option<&'static str> {
     match status {
         "queued" => Some("cancelled"),
@@ -7818,6 +7858,16 @@ mod tests {
         }
     }
 
+    fn agent_job_event(id: i32) -> AgentJobEventResponse {
+        AgentJobEventResponse {
+            id,
+            job_id: 7,
+            event_type: "progress".to_string(),
+            payload: serde_json::json!({}),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
     fn export_test_novel() -> Novel {
         Novel {
             id: 1,
@@ -8344,6 +8394,18 @@ mod tests {
         assert!(is_retryable_agent_job_status("cancelled"));
         assert!(!is_retryable_agent_job_status("succeeded"));
         assert!(!is_retryable_agent_job_status("running"));
+    }
+
+    #[test]
+    fn keeps_agent_job_event_cursor_when_page_is_empty() {
+        assert_eq!(next_agent_job_event_cursor(42, &[]), 42);
+    }
+
+    #[test]
+    fn advances_agent_job_event_cursor_to_last_event() {
+        let events = vec![agent_job_event(43), agent_job_event(44)];
+
+        assert_eq!(next_agent_job_event_cursor(42, &events), 44);
     }
 
     #[test]
