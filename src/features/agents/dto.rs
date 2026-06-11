@@ -390,7 +390,7 @@ pub struct ChapterQaIssue {
     pub suggestion: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BatchChapterStep {
     Draft,
@@ -398,6 +398,18 @@ pub enum BatchChapterStep {
     StateUpdate,
     Revise,
     StateUpdateAfterRevision,
+}
+
+impl BatchChapterStep {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Qa => "qa",
+            Self::StateUpdate => "state_update",
+            Self::Revise => "revise",
+            Self::StateUpdateAfterRevision => "state_update_after_revision",
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -521,6 +533,20 @@ pub struct AgentJobEventsResponse {
     pub next_after_event_id: i32,
     pub has_more: bool,
     pub events: Vec<AgentJobEventResponse>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentJobResumePreviewResponse {
+    pub job_id: i32,
+    pub job_type: String,
+    pub status: String,
+    pub resumable: bool,
+    pub reason: Option<String>,
+    pub resume_job_type: Option<String>,
+    pub resume_endpoint: Option<String>,
+    pub request_payload: Option<Value>,
+    pub completed_stages: Vec<String>,
+    pub completed_chapters: Vec<i32>,
 }
 
 #[derive(Debug, Serialize)]

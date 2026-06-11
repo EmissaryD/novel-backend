@@ -158,6 +158,7 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}` | 查询后台任务状态、进度和结果 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/cancel` | 取消排队中或运行中的后台任务 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/retry` | 基于原请求重试失败、部分失败或已取消的后台任务 |
+| GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/resume-preview` | 预览失败、部分失败或已取消任务的续跑请求，不创建新任务 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/events` | 查询后台任务事件流，可用 `after_event_id` 增量拉取，并返回 `next_after_event_id` / `has_more` 游标元数据 |
 | GET | `/api/v1/novels/{novel_id}/agents/creation/jobs/{job_id}/events/stream` | 以 SSE 实时推送后台任务事件，任务结束后自动关闭 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/draft` | 基于当前 story bible 和章节纲生成单章正文 |
@@ -165,7 +166,7 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/state-update` | 从章节正文抽取事实变化并回写人物、物品、剧情点、伏笔 |
 | POST | `/api/v1/novels/{novel_id}/agents/creation/chapters/{chapter_index}/revise` | 审校并修订章节正文，写入章节版本 |
 
-后台任务由当前服务进程执行。服务启动时会自动将上次进程遗留的 `queued`、`running` 或 `cancel_requested` 任务恢复到 `failed` 或 `cancelled` 终态，并写入任务事件；需要继续执行时可调用 retry 接口重新创建任务。任务列表接口只返回摘要和 `has_result_payload` 标记，完整 `request_payload` / `result_payload` 通过任务详情接口获取。同一本小说同一时间只允许一个写入型后台任务运行，包括基础创作、章节批处理、修订执行和完整流水线。基础创作会逐阶段写入进度和事件，完整流水线的基础创作阶段会额外写入 `bootstrap_stage_finished` 子事件。章节批处理和修订执行会在章节步骤之间响应取消请求，并保留已完成步骤的进度、事件和可查询的部分结果。
+后台任务由当前服务进程执行。服务启动时会自动将上次进程遗留的 `queued`、`running` 或 `cancel_requested` 任务恢复到 `failed` 或 `cancelled` 终态，并写入任务事件；需要继续执行时可调用 retry 接口重新创建任务，或先调用 resume-preview 预览只覆盖未完成阶段/章节的续跑请求。任务列表接口只返回摘要和 `has_result_payload` 标记，完整 `request_payload` / `result_payload` 通过任务详情接口获取。同一本小说同一时间只允许一个写入型后台任务运行，包括基础创作、章节批处理、修订执行和完整流水线。基础创作会逐阶段写入进度和事件，完整流水线的基础创作阶段会额外写入 `bootstrap_stage_finished` 子事件。章节批处理和修订执行会在章节步骤之间响应取消请求，并保留已完成步骤的进度、事件和可查询的部分结果。
 
 `run` 默认执行完整基础阶段，可通过 `stages` 限定：
 

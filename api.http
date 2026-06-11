@@ -1203,6 +1203,11 @@ POST {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{creationRunJob
 Accept: {{json}}
 Authorization: Bearer {{accessToken}}
 
+### 预览后台基础创作任务续跑请求
+GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{creationRunJobId}}/resume-preview
+Accept: {{json}}
+Authorization: Bearer {{accessToken}}
+
 ### 查询后台基础创作任务事件
 GET {{baseUrl}}/api/v1/novels/{{novelId}}/agents/creation/jobs/{{creationRunJobId}}/events?after_event_id=0&limit=100
 Accept: {{json}}

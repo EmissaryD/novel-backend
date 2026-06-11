@@ -18,9 +18,9 @@ use crate::{
     features::{
         agents::dto::{
             AgentJobEventResponse, AgentJobEventsQuery, AgentJobEventsResponse,
-            AgentJobListItemResponse, AgentJobResponse, AgentJobsQuery, AgentRecord,
-            AgentStageResult, BatchChapterEvent, BatchChapterResult, BatchChapterStep,
-            BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse,
+            AgentJobListItemResponse, AgentJobResponse, AgentJobResumePreviewResponse,
+            AgentJobsQuery, AgentRecord, AgentStageResult, BatchChapterEvent, BatchChapterResult,
+            BatchChapterStep, BatchStepResult, ChapterQaIssue, ChapterStateUpdateResponse,
             CreationPipelinePreviewResponse, CreationPipelinePreviewStage,
             CreationPipelineResponse, CreationPipelineStageResult, CreationPipelineStep,
             CreationPlanResponse, CreationPlanStage, CreationRunResponse, CreationStage,
@@ -1592,6 +1592,16 @@ impl CreationAgentService {
             .await;
 
         Ok(retried)
+    }
+
+    pub async fn preview_job_resume(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        job_id: i32,
+    ) -> AppResult<AgentJobResumePreviewResponse> {
+        let job = self.find_owned_agent_job(user_id, novel_id, job_id).await?;
+        preview_agent_job_resume(&job)
     }
 
     pub async fn list_jobs(
@@ -6955,6 +6965,502 @@ fn pipeline_response_status(
     }
 }
 
+fn preview_agent_job_resume(job: &AgentJobRow) -> AppResult<AgentJobResumePreviewResponse> {
+    if !is_retryable_agent_job_status(&job.status) {
+        return Ok(non_resumable_agent_job_preview(
+            job,
+            "任务尚未进入可续跑终态",
+        ));
+    }
+
+    match job.job_type.as_str() {
+        "creation_run" => preview_creation_run_resume(job),
+        "chapter_batch" => preview_chapter_batch_resume(job),
+        "revision_run" => preview_revision_run_resume(job),
+        "full_pipeline" => preview_full_pipeline_resume(job),
+        "novel_qa" | "revision_plan" => Ok(resumable_agent_job_preview(
+            job,
+            &job.job_type,
+            &agent_job_resume_endpoint(job.novel_id, &job.job_type),
+            Some(job.request_payload.clone()),
+            Vec::new(),
+            Vec::new(),
+        )),
+        _ => Ok(non_resumable_agent_job_preview(
+            job,
+            "未知任务类型，无法生成续跑预览",
+        )),
+    }
+}
+
+fn preview_creation_run_resume(job: &AgentJobRow) -> AppResult<AgentJobResumePreviewResponse> {
+    let mut req = serde_json::from_value::<RunCreationRequest>(job.request_payload.clone())
+        .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
+    let stages = normalize_stages(req.stages.clone())?;
+    let completed_stages = completed_creation_stages(job.result_payload.as_ref());
+    let remaining_stages = stages
+        .into_iter()
+        .filter(|stage| {
+            !completed_stages
+                .iter()
+                .any(|completed| completed == stage.as_str())
+        })
+        .collect::<Vec<_>>();
+    if remaining_stages.is_empty() {
+        return Ok(non_resumable_agent_job_preview_with_progress(
+            job,
+            "基础创作阶段已全部完成",
+            completed_stages,
+            Vec::new(),
+        ));
+    }
+
+    req.stages = Some(remaining_stages);
+    Ok(resumable_agent_job_preview(
+        job,
+        "creation_run",
+        &agent_job_resume_endpoint(job.novel_id, "creation_run"),
+        Some(pipeline_result_value(&req)?),
+        completed_stages,
+        Vec::new(),
+    ))
+}
+
+fn preview_chapter_batch_resume(job: &AgentJobRow) -> AppResult<AgentJobResumePreviewResponse> {
+    let mut req = serde_json::from_value::<RunChapterBatchRequest>(job.request_payload.clone())
+        .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
+    let required_steps = required_batch_step_names(&req);
+    let completed_chapters =
+        completed_chapters_from_payload(job.result_payload.as_ref(), &required_steps);
+    let Some(next_chapter_index) = next_unfinished_chapter_index(
+        req.start_chapter_index,
+        req.end_chapter_index,
+        &completed_chapters,
+    ) else {
+        return Ok(non_resumable_agent_job_preview_with_progress(
+            job,
+            "章节批处理范围已全部完成",
+            Vec::new(),
+            completed_chapters,
+        ));
+    };
+    req.start_chapter_index = next_chapter_index;
+
+    Ok(resumable_agent_job_preview(
+        job,
+        "chapter_batch",
+        &agent_job_resume_endpoint(job.novel_id, "chapter_batch"),
+        Some(pipeline_result_value(&req)?),
+        Vec::new(),
+        completed_chapters,
+    ))
+}
+
+fn preview_revision_run_resume(job: &AgentJobRow) -> AppResult<AgentJobResumePreviewResponse> {
+    let mut req =
+        serde_json::from_value::<ExecuteNovelRevisionPlanRequest>(job.request_payload.clone())
+            .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
+    let required_steps = required_revision_run_step_names(&req);
+    let completed_chapters =
+        completed_chapters_from_payload(job.result_payload.as_ref(), &required_steps);
+    req.tasks
+        .retain(|task| !completed_chapters.contains(&task.chapter_index));
+    if req.tasks.is_empty() {
+        return Ok(non_resumable_agent_job_preview_with_progress(
+            job,
+            "整书修订任务已全部完成",
+            Vec::new(),
+            completed_chapters,
+        ));
+    }
+
+    Ok(resumable_agent_job_preview(
+        job,
+        "revision_run",
+        &agent_job_resume_endpoint(job.novel_id, "revision_run"),
+        Some(pipeline_result_value(&req)?),
+        Vec::new(),
+        completed_chapters,
+    ))
+}
+
+fn preview_full_pipeline_resume(job: &AgentJobRow) -> AppResult<AgentJobResumePreviewResponse> {
+    let mut req = serde_json::from_value::<RunCreationPipelineRequest>(job.request_payload.clone())
+        .map_err(|err| AppError::internal(format!("任务请求反序列化失败: {err}")))?;
+    let Some(result_payload) = job.result_payload.as_ref() else {
+        return Ok(resumable_agent_job_preview(
+            job,
+            "full_pipeline",
+            &agent_job_resume_endpoint(job.novel_id, "full_pipeline"),
+            Some(job.request_payload.clone()),
+            Vec::new(),
+            Vec::new(),
+        ));
+    };
+
+    let mut completed_stages = Vec::new();
+    let mut completed_chapters = Vec::new();
+    let revision_run_originally_enabled =
+        creation_pipeline_step_enabled(&req, CreationPipelineStep::RevisionRun);
+    if let Some(stages) = result_payload.get("stages").and_then(Value::as_array) {
+        for stage in stages {
+            let Some(step) = stage.get("step").and_then(Value::as_str) else {
+                continue;
+            };
+            let status = stage.get("status").and_then(Value::as_str).unwrap_or("");
+            if is_completed_pipeline_stage_status(status) {
+                completed_stages.push(step.to_string());
+                disable_pipeline_step(&mut req, step);
+            }
+            if step == CreationPipelineStep::ChapterBatch.as_str() {
+                if let Some((request, chapters)) =
+                    effective_resume_chapter_batch_request(&req, stage)?
+                {
+                    completed_chapters.extend(chapters);
+                    req.chapter_batch = Some(true);
+                    req.chapter_batch_request = Some(request);
+                }
+            } else if step == CreationPipelineStep::RevisionPlan.as_str() {
+                if is_completed_pipeline_stage_status(status) && revision_run_originally_enabled {
+                    req.revision_run = Some(true);
+                    if req.revision_run_request.is_none() {
+                        if let Some(revision_req) =
+                            revision_run_request_from_plan_stage(&req, stage)?
+                        {
+                            req.revision_run_request = Some(revision_req);
+                        }
+                    }
+                }
+            } else if step == CreationPipelineStep::RevisionRun.as_str() {
+                if let Some((request, chapters)) =
+                    effective_resume_revision_run_request(&req, stage)?
+                {
+                    completed_chapters.extend(chapters);
+                    req.revision_run = Some(true);
+                    req.revision_run_request = Some(request);
+                }
+            }
+        }
+    }
+    completed_chapters.sort_unstable();
+    completed_chapters.dedup();
+
+    if creation_pipeline_steps(&req).is_empty() {
+        return Ok(non_resumable_agent_job_preview_with_progress(
+            job,
+            "完整流水线阶段已全部完成",
+            completed_stages,
+            completed_chapters,
+        ));
+    }
+
+    Ok(resumable_agent_job_preview(
+        job,
+        "full_pipeline",
+        &agent_job_resume_endpoint(job.novel_id, "full_pipeline"),
+        Some(pipeline_result_value(&req)?),
+        completed_stages,
+        completed_chapters,
+    ))
+}
+
+fn completed_creation_stages(result_payload: Option<&Value>) -> Vec<String> {
+    let Some(stages) = result_payload
+        .and_then(|payload| payload.get("stages"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let mut completed = Vec::new();
+    for stage in stages {
+        let Some(stage_name) = stage.get("stage").and_then(Value::as_str) else {
+            continue;
+        };
+        let status = stage.get("status").and_then(Value::as_str).unwrap_or("");
+        if is_completed_creation_stage_status(status)
+            && !completed.iter().any(|value| value == stage_name)
+        {
+            completed.push(stage_name.to_string());
+        }
+    }
+    completed
+}
+
+fn is_completed_creation_stage_status(status: &str) -> bool {
+    !matches!(status, "" | "failed" | "cancelled")
+}
+
+fn required_batch_step_names(req: &RunChapterBatchRequest) -> Vec<&'static str> {
+    let mut steps = Vec::new();
+    if req.draft.unwrap_or(true) {
+        steps.push(BatchChapterStep::Draft.as_str());
+    }
+    if req.qa.unwrap_or(false) {
+        steps.push(BatchChapterStep::Qa.as_str());
+    }
+    if req.state_update.unwrap_or(true) {
+        steps.push(BatchChapterStep::StateUpdate.as_str());
+    }
+    if req.revise.unwrap_or(false) {
+        steps.push(BatchChapterStep::Revise.as_str());
+    }
+    if req.state_update_after_revision.unwrap_or(false) {
+        steps.push(BatchChapterStep::StateUpdateAfterRevision.as_str());
+    }
+    steps
+}
+
+fn required_revision_run_step_names(req: &ExecuteNovelRevisionPlanRequest) -> Vec<&'static str> {
+    let mut steps = vec![BatchChapterStep::Revise.as_str()];
+    if req.state_update_after_revision.unwrap_or(false) {
+        steps.push(BatchChapterStep::StateUpdateAfterRevision.as_str());
+    }
+    steps
+}
+
+fn completed_chapters_from_payload(
+    result_payload: Option<&Value>,
+    required_steps: &[&str],
+) -> Vec<i32> {
+    if required_steps.is_empty() {
+        return Vec::new();
+    }
+    let Some(chapters) = result_payload
+        .and_then(|payload| payload.get("chapters"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let mut completed = Vec::new();
+    for chapter in chapters {
+        let Some(chapter_index) = chapter
+            .get("chapter_index")
+            .and_then(Value::as_i64)
+            .and_then(|value| i32::try_from(value).ok())
+        else {
+            continue;
+        };
+        let Some(steps) = chapter.get("steps").and_then(Value::as_array) else {
+            continue;
+        };
+        let succeeded_steps = steps
+            .iter()
+            .filter_map(|step| {
+                let step_name = step.get("step").and_then(Value::as_str)?;
+                let status = step.get("status").and_then(Value::as_str)?;
+                (status == "succeeded").then_some(step_name)
+            })
+            .collect::<HashSet<_>>();
+        if required_steps
+            .iter()
+            .all(|required| succeeded_steps.contains(required))
+        {
+            completed.push(chapter_index);
+        }
+    }
+    completed.sort_unstable();
+    completed.dedup();
+    completed
+}
+
+fn next_unfinished_chapter_index(
+    start_chapter_index: i32,
+    end_chapter_index: i32,
+    completed_chapters: &[i32],
+) -> Option<i32> {
+    (start_chapter_index..=end_chapter_index)
+        .find(|chapter_index| !completed_chapters.contains(chapter_index))
+}
+
+fn is_completed_pipeline_stage_status(status: &str) -> bool {
+    matches!(status, "succeeded" | "completed_with_errors" | "skipped")
+}
+
+fn disable_pipeline_step(req: &mut RunCreationPipelineRequest, step: &str) {
+    match step {
+        "creation_run" => req.creation_run = Some(false),
+        "chapter_batch" => req.chapter_batch = Some(false),
+        "novel_qa" => req.novel_qa = Some(false),
+        "revision_plan" => req.revision_plan = Some(false),
+        "revision_run" => req.revision_run = Some(false),
+        "export" => req.export = Some(false),
+        _ => {}
+    }
+}
+
+fn effective_resume_chapter_batch_request(
+    pipeline_req: &RunCreationPipelineRequest,
+    stage: &Value,
+) -> AppResult<Option<(RunChapterBatchRequest, Vec<i32>)>> {
+    let Some(result_payload) = stage.get("result") else {
+        return Ok(None);
+    };
+    let mut req = if let Some(req) = pipeline_req.chapter_batch_request.clone() {
+        req
+    } else {
+        let Some(start_chapter_index) = result_payload
+            .get("start_chapter_index")
+            .and_then(Value::as_i64)
+            .and_then(|value| i32::try_from(value).ok())
+        else {
+            return Ok(None);
+        };
+        let Some(end_chapter_index) = result_payload
+            .get("end_chapter_index")
+            .and_then(Value::as_i64)
+            .and_then(|value| i32::try_from(value).ok())
+        else {
+            return Ok(None);
+        };
+        RunChapterBatchRequest {
+            start_chapter_index,
+            end_chapter_index,
+            draft: Some(true),
+            qa: Some(false),
+            state_update: Some(true),
+            revise: Some(false),
+            state_update_after_revision: Some(false),
+            continue_on_error: Some(pipeline_req.continue_on_error.unwrap_or(false)),
+            overwrite: None,
+            target_words: None,
+            draft_extra_instructions: None,
+            qa_focus: None,
+            qa_extra_instructions: None,
+            state_extra_instructions: None,
+            revision_focus: None,
+            revision_extra_instructions: None,
+        }
+    };
+    if req.continue_on_error.is_none() {
+        req.continue_on_error = Some(pipeline_req.continue_on_error.unwrap_or(false));
+    }
+
+    let required_steps = required_batch_step_names(&req);
+    let completed_chapters = completed_chapters_from_payload(Some(result_payload), &required_steps);
+    let Some(next_chapter_index) = next_unfinished_chapter_index(
+        req.start_chapter_index,
+        req.end_chapter_index,
+        &completed_chapters,
+    ) else {
+        return Ok(None);
+    };
+    req.start_chapter_index = next_chapter_index;
+    Ok(Some((req, completed_chapters)))
+}
+
+fn revision_run_request_from_plan_stage(
+    pipeline_req: &RunCreationPipelineRequest,
+    stage: &Value,
+) -> AppResult<Option<ExecuteNovelRevisionPlanRequest>> {
+    let Some(tasks_value) = stage.get("result").and_then(|result| result.get("tasks")) else {
+        return Ok(None);
+    };
+    let tasks = serde_json::from_value::<Vec<NovelRevisionTask>>(tasks_value.clone())
+        .map_err(|err| AppError::internal(format!("修订计划结果反序列化失败: {err}")))?;
+    if tasks.is_empty() {
+        return Ok(None);
+    }
+    group_revision_tasks_by_chapter(&tasks)?;
+    Ok(Some(ExecuteNovelRevisionPlanRequest {
+        tasks,
+        continue_on_error: Some(pipeline_req.continue_on_error.unwrap_or(false)),
+        state_update_after_revision: Some(true),
+        target_words: None,
+        revision_focus: None,
+        revision_extra_instructions: None,
+        state_extra_instructions: None,
+    }))
+}
+
+fn effective_resume_revision_run_request(
+    pipeline_req: &RunCreationPipelineRequest,
+    stage: &Value,
+) -> AppResult<Option<(ExecuteNovelRevisionPlanRequest, Vec<i32>)>> {
+    let Some(result_payload) = stage.get("result") else {
+        return Ok(None);
+    };
+    let Some(mut req) = pipeline_req.revision_run_request.clone() else {
+        return Ok(None);
+    };
+    if req.continue_on_error.is_none() {
+        req.continue_on_error = Some(pipeline_req.continue_on_error.unwrap_or(false));
+    }
+
+    let required_steps = required_revision_run_step_names(&req);
+    let completed_chapters = completed_chapters_from_payload(Some(result_payload), &required_steps);
+    req.tasks
+        .retain(|task| !completed_chapters.contains(&task.chapter_index));
+    if req.tasks.is_empty() {
+        return Ok(None);
+    }
+    group_revision_tasks_by_chapter(&req.tasks)?;
+    Ok(Some((req, completed_chapters)))
+}
+
+fn non_resumable_agent_job_preview(
+    job: &AgentJobRow,
+    reason: impl Into<String>,
+) -> AgentJobResumePreviewResponse {
+    non_resumable_agent_job_preview_with_progress(job, reason, Vec::new(), Vec::new())
+}
+
+fn non_resumable_agent_job_preview_with_progress(
+    job: &AgentJobRow,
+    reason: impl Into<String>,
+    completed_stages: Vec<String>,
+    completed_chapters: Vec<i32>,
+) -> AgentJobResumePreviewResponse {
+    AgentJobResumePreviewResponse {
+        job_id: job.id,
+        job_type: job.job_type.clone(),
+        status: job.status.clone(),
+        resumable: false,
+        reason: Some(reason.into()),
+        resume_job_type: None,
+        resume_endpoint: None,
+        request_payload: None,
+        completed_stages,
+        completed_chapters,
+    }
+}
+
+fn resumable_agent_job_preview(
+    job: &AgentJobRow,
+    resume_job_type: &str,
+    resume_endpoint: &str,
+    request_payload: Option<Value>,
+    completed_stages: Vec<String>,
+    completed_chapters: Vec<i32>,
+) -> AgentJobResumePreviewResponse {
+    AgentJobResumePreviewResponse {
+        job_id: job.id,
+        job_type: job.job_type.clone(),
+        status: job.status.clone(),
+        resumable: true,
+        reason: None,
+        resume_job_type: Some(resume_job_type.to_string()),
+        resume_endpoint: Some(resume_endpoint.to_string()),
+        request_payload,
+        completed_stages,
+        completed_chapters,
+    }
+}
+
+fn agent_job_resume_endpoint(novel_id: i32, job_type: &str) -> String {
+    let suffix = match job_type {
+        "creation_run" => "creation-run",
+        "chapter_batch" => "chapter-batch",
+        "novel_qa" => "novel-qa",
+        "revision_plan" => "revision-plan",
+        "revision_run" => "revision-run",
+        "full_pipeline" => "full-pipeline",
+        _ => job_type,
+    };
+    format!("/api/v1/novels/{novel_id}/agents/creation/jobs/{suffix}")
+}
+
 fn stream_error_agent_job_event(
     job_id: i32,
     after_event_id: i32,
@@ -8276,14 +8782,49 @@ mod tests {
         }
     }
 
+    fn agent_job_row<T: serde::Serialize>(
+        job_type: &str,
+        status: &str,
+        request: &T,
+        result_payload: Option<Value>,
+    ) -> AgentJobRow {
+        AgentJobRow {
+            id: 7,
+            novel_id: 1,
+            user_id: Uuid::nil(),
+            job_type: job_type.to_string(),
+            status: status.to_string(),
+            progress_completed: 0,
+            progress_total: 0,
+            request_payload: pipeline_result_value(request).expect("request should serialize"),
+            result_payload,
+            error_message: None,
+            started_at: Some(OffsetDateTime::UNIX_EPOCH),
+            finished_at: Some(OffsetDateTime::UNIX_EPOCH),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
     fn batch_step(status: &str) -> BatchStepResult {
+        batch_step_for(BatchChapterStep::Draft, status)
+    }
+
+    fn batch_step_for(step: BatchChapterStep, status: &str) -> BatchStepResult {
         BatchStepResult {
-            step: BatchChapterStep::Draft,
+            step,
             status: status.to_string(),
             message: "测试步骤".to_string(),
             chapter_id: None,
             version: None,
             generation_log_id: None,
+        }
+    }
+
+    fn batch_chapter(chapter_index: i32, steps: Vec<BatchStepResult>) -> BatchChapterResult {
+        BatchChapterResult {
+            chapter_index,
+            steps,
         }
     }
 
@@ -8620,6 +9161,219 @@ mod tests {
         assert_eq!(revision_response.task_count, 5);
         assert_eq!(revision_response.completed_steps, 1);
         assert_eq!(revision_response.chapters.len(), 1);
+    }
+
+    #[test]
+    fn previews_chapter_batch_resume_from_first_unfinished_chapter() {
+        let req = batch_request();
+        let result = chapter_batch_response(
+            1,
+            &req,
+            2,
+            0,
+            vec![
+                batch_chapter(
+                    1,
+                    vec![
+                        batch_step_for(BatchChapterStep::Draft, "succeeded"),
+                        batch_step_for(BatchChapterStep::StateUpdate, "succeeded"),
+                    ],
+                ),
+                batch_chapter(
+                    2,
+                    vec![batch_step_for(BatchChapterStep::Draft, "succeeded")],
+                ),
+            ],
+        );
+        let job = agent_job_row(
+            "chapter_batch",
+            "cancelled",
+            &req,
+            Some(pipeline_result_value(&result).unwrap()),
+        );
+
+        let preview = preview_agent_job_resume(&job).expect("preview should succeed");
+        let payload = preview
+            .request_payload
+            .expect("resume payload should be present");
+        let resume_req: RunChapterBatchRequest =
+            serde_json::from_value(payload).expect("payload should deserialize");
+
+        assert!(preview.resumable);
+        assert_eq!(preview.resume_job_type.as_deref(), Some("chapter_batch"));
+        assert_eq!(preview.completed_chapters, vec![1]);
+        assert_eq!(resume_req.start_chapter_index, 2);
+        assert_eq!(resume_req.end_chapter_index, 3);
+    }
+
+    #[test]
+    fn previews_finished_chapter_batch_as_not_resumable_with_completed_chapters() {
+        let req = batch_request();
+        let result = chapter_batch_response(
+            1,
+            &req,
+            6,
+            0,
+            (1..=3)
+                .map(|chapter_index| {
+                    batch_chapter(
+                        chapter_index,
+                        vec![
+                            batch_step_for(BatchChapterStep::Draft, "succeeded"),
+                            batch_step_for(BatchChapterStep::StateUpdate, "succeeded"),
+                        ],
+                    )
+                })
+                .collect(),
+        );
+        let job = agent_job_row(
+            "chapter_batch",
+            "cancelled",
+            &req,
+            Some(pipeline_result_value(&result).unwrap()),
+        );
+
+        let preview = preview_agent_job_resume(&job).expect("preview should succeed");
+
+        assert!(!preview.resumable);
+        assert_eq!(preview.completed_chapters, vec![1, 2, 3]);
+        assert!(preview.request_payload.is_none());
+    }
+
+    #[test]
+    fn previews_revision_run_resume_without_completed_chapter_tasks() {
+        let mut req = revision_run_request();
+        req.tasks.push(revision_task(2, "问题二", "目标二"));
+        req.state_update_after_revision = Some(true);
+        let result = revision_run_response(
+            1,
+            2,
+            2,
+            2,
+            0,
+            vec![batch_chapter(
+                1,
+                vec![
+                    batch_step_for(BatchChapterStep::Revise, "succeeded"),
+                    batch_step_for(BatchChapterStep::StateUpdateAfterRevision, "succeeded"),
+                ],
+            )],
+        );
+        let job = agent_job_row(
+            "revision_run",
+            "failed",
+            &req,
+            Some(pipeline_result_value(&result).unwrap()),
+        );
+
+        let preview = preview_agent_job_resume(&job).expect("preview should succeed");
+        let payload = preview
+            .request_payload
+            .expect("resume payload should be present");
+        let resume_req: ExecuteNovelRevisionPlanRequest =
+            serde_json::from_value(payload).expect("payload should deserialize");
+
+        assert!(preview.resumable);
+        assert_eq!(preview.resume_job_type.as_deref(), Some("revision_run"));
+        assert_eq!(preview.completed_chapters, vec![1]);
+        assert_eq!(resume_req.tasks.len(), 1);
+        assert_eq!(resume_req.tasks[0].chapter_index, 2);
+        assert_eq!(resume_req.state_update_after_revision, Some(true));
+    }
+
+    #[test]
+    fn previews_full_pipeline_resume_with_partial_chapter_batch() {
+        let mut req = pipeline_request();
+        req.chapter_batch_request = Some(batch_request());
+        req.novel_qa = Some(false);
+        req.revision_plan = Some(false);
+        req.revision_run = Some(false);
+        req.export = Some(false);
+
+        let creation_result = CreationRunResponse {
+            novel_id: 1,
+            stages: vec![stage_result(
+                CreationStage::Novel,
+                "succeeded",
+                "基础设定已完成",
+                Vec::new(),
+            )],
+            generation_log_id: None,
+        };
+        let batch_result = chapter_batch_response(
+            1,
+            req.chapter_batch_request.as_ref().unwrap(),
+            2,
+            0,
+            vec![batch_chapter(
+                1,
+                vec![
+                    batch_step_for(BatchChapterStep::Draft, "succeeded"),
+                    batch_step_for(BatchChapterStep::StateUpdate, "succeeded"),
+                ],
+            )],
+        );
+        let pipeline_result = CreationPipelineResponse {
+            novel_id: 1,
+            status: "cancelled".to_string(),
+            completed_steps: 1,
+            failed_steps: 0,
+            stages: vec![
+                pipeline_stage_result(
+                    CreationPipelineStep::CreationRun,
+                    "succeeded",
+                    "基础创作完成",
+                    Some(pipeline_result_value(&creation_result).unwrap()),
+                ),
+                pipeline_stage_result(
+                    CreationPipelineStep::ChapterBatch,
+                    "cancelled",
+                    "章节流水线已取消",
+                    Some(pipeline_result_value(&batch_result).unwrap()),
+                ),
+            ],
+        };
+        let job = agent_job_row(
+            "full_pipeline",
+            "cancelled",
+            &req,
+            Some(pipeline_result_value(&pipeline_result).unwrap()),
+        );
+
+        let preview = preview_agent_job_resume(&job).expect("preview should succeed");
+        let payload = preview
+            .request_payload
+            .expect("resume payload should be present");
+        let resume_req: RunCreationPipelineRequest =
+            serde_json::from_value(payload).expect("payload should deserialize");
+
+        assert!(preview.resumable);
+        assert_eq!(preview.resume_job_type.as_deref(), Some("full_pipeline"));
+        assert_eq!(preview.completed_stages, vec!["creation_run"]);
+        assert_eq!(preview.completed_chapters, vec![1]);
+        assert_eq!(resume_req.creation_run, Some(false));
+        assert_eq!(resume_req.chapter_batch, Some(true));
+        assert_eq!(
+            resume_req
+                .chapter_batch_request
+                .expect("batch request should be present")
+                .start_chapter_index,
+            2
+        );
+    }
+
+    #[test]
+    fn previews_non_retryable_agent_job_as_not_resumable() {
+        let req = batch_request();
+        let job = agent_job_row("chapter_batch", "running", &req, None);
+
+        let preview = preview_agent_job_resume(&job).expect("preview should succeed");
+
+        assert!(!preview.resumable);
+        assert_eq!(preview.job_type, "chapter_batch");
+        assert_eq!(preview.status, "running");
+        assert!(preview.reason.is_some());
+        assert!(preview.request_payload.is_none());
     }
 
     #[test]

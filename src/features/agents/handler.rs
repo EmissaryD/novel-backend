@@ -19,12 +19,13 @@ use crate::{
 
 use super::dto::{
     AgentJobEventsQuery, AgentJobEventsResponse, AgentJobListItemResponse, AgentJobResponse,
-    ChapterStateUpdateResponse, CreationPipelinePreviewResponse, CreationPlanResponse,
-    CreationRunResponse, DraftChapterRequest, ExecuteNovelRevisionPlanRequest,
-    ExecuteNovelRevisionPlanResponse, ExportNovelQuery, ExportNovelResponse,
-    PlanNovelRevisionRequest, PlanNovelRevisionResponse, QaNovelRequest, QaNovelResponse,
-    ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest, RunChapterBatchResponse,
-    RunCreationPipelineRequest, RunCreationRequest, UpdateChapterStateRequest,
+    AgentJobResumePreviewResponse, ChapterStateUpdateResponse, CreationPipelinePreviewResponse,
+    CreationPlanResponse, CreationRunResponse, DraftChapterRequest,
+    ExecuteNovelRevisionPlanRequest, ExecuteNovelRevisionPlanResponse, ExportNovelQuery,
+    ExportNovelResponse, PlanNovelRevisionRequest, PlanNovelRevisionResponse, QaNovelRequest,
+    QaNovelResponse, ReviseChapterRequest, ReviseChapterResponse, RunChapterBatchRequest,
+    RunChapterBatchResponse, RunCreationPipelineRequest, RunCreationRequest,
+    UpdateChapterStateRequest,
 };
 
 pub async fn plan(
@@ -297,6 +298,18 @@ pub async fn retry_job(
         .retry_job(current_user.user_id, novel_id, job_id)
         .await?;
     Ok(Json(ApiResponse::success("重试任务已创建", result)))
+}
+
+pub async fn preview_job_resume(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path((novel_id, job_id)): Path<(i32, i32)>,
+) -> AppResult<Json<ApiResponse<AgentJobResumePreviewResponse>>> {
+    let result = state
+        .creation_agents
+        .preview_job_resume(current_user.user_id, novel_id, job_id)
+        .await?;
+    Ok(Json(ApiResponse::success("任务续跑预览已生成", result)))
 }
 
 pub async fn list_job_events(
