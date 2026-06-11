@@ -1968,7 +1968,13 @@ impl CreationAgentService {
 
         if creation_pipeline_step_enabled(&req, CreationPipelineStep::CreationRun) {
             if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
                 .await?
             {
                 return Ok(());
@@ -2050,7 +2056,13 @@ impl CreationAgentService {
 
         if !stopped && creation_pipeline_step_enabled(&req, CreationPipelineStep::ChapterBatch) {
             if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
                 .await?
             {
                 return Ok(());
@@ -2137,7 +2149,13 @@ impl CreationAgentService {
 
         if !stopped && creation_pipeline_step_enabled(&req, CreationPipelineStep::NovelQa) {
             if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
                 .await?
             {
                 return Ok(());
@@ -2193,7 +2211,13 @@ impl CreationAgentService {
 
         if !stopped && creation_pipeline_step_enabled(&req, CreationPipelineStep::RevisionPlan) {
             if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
                 .await?
             {
                 return Ok(());
@@ -2251,7 +2275,13 @@ impl CreationAgentService {
 
         if !stopped && creation_pipeline_step_enabled(&req, CreationPipelineStep::RevisionRun) {
             if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
                 .await?
             {
                 return Ok(());
@@ -2397,7 +2427,13 @@ impl CreationAgentService {
 
         if !stopped && creation_pipeline_step_enabled(&req, CreationPipelineStep::Export) {
             if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
                 .await?
             {
                 return Ok(());
@@ -9285,6 +9321,39 @@ mod tests {
         assert_eq!(response.failed_steps, 0);
         assert_eq!(response.stages.len(), 1);
         assert_eq!(response.stages[0].status, "cancelled");
+    }
+
+    #[test]
+    fn builds_cancelled_pipeline_response_with_completed_prior_stages() {
+        let response = cancelled_pipeline_response(
+            1,
+            2,
+            0,
+            vec![
+                pipeline_stage_result(CreationPipelineStep::CreationRun, "succeeded", "ok", None),
+                pipeline_stage_result(CreationPipelineStep::ChapterBatch, "succeeded", "ok", None),
+            ],
+        );
+
+        assert_eq!(response.status, "cancelled");
+        assert_eq!(response.completed_steps, 2);
+        assert_eq!(
+            response
+                .stages
+                .iter()
+                .map(|stage| stage.step)
+                .collect::<Vec<_>>(),
+            vec![
+                CreationPipelineStep::CreationRun,
+                CreationPipelineStep::ChapterBatch
+            ]
+        );
+        assert!(
+            response
+                .stages
+                .iter()
+                .all(|stage| stage.status == "succeeded")
+        );
     }
 
     #[test]
