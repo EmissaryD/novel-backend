@@ -8813,31 +8813,21 @@ fn parse_json_response<T: DeserializeOwned>(response: &str) -> AppResult<T> {
 
 fn extract_json_candidate(response: &str) -> Option<&str> {
     let trimmed = response.trim();
-    if let Some(start) = trimmed.find("```json") {
-        let content_start = start + "```json".len();
-        let rest = &trimmed[content_start..];
-        let end = rest.find("```").unwrap_or(rest.len());
-        return Some(rest[..end].trim());
+    for (start, ch) in trimmed.char_indices() {
+        if !matches!(ch, '{' | '[') {
+            continue;
+        }
+
+        let candidate = &trimmed[start..];
+        let mut stream = serde_json::Deserializer::from_str(candidate).into_iter::<Value>();
+        if let Some(Ok(_)) = stream.next() {
+            let end = stream.byte_offset();
+            if end > 0 {
+                return Some(candidate[..end].trim());
+            }
+        }
     }
-    if let Some(start) = trimmed.find("```") {
-        let content_start = start + "```".len();
-        let rest = &trimmed[content_start..];
-        let end = rest.find("```").unwrap_or(rest.len());
-        return Some(rest[..end].trim());
-    }
-    let object_start = trimmed.find('{');
-    let array_start = trimmed.find('[');
-    let start = match (object_start, array_start) {
-        (Some(obj), Some(arr)) => obj.min(arr),
-        (Some(obj), None) => obj,
-        (None, Some(arr)) => arr,
-        (None, None) => return None,
-    };
-    let end = trimmed.rfind('}').or_else(|| trimmed.rfind(']'))?;
-    if end < start {
-        return None;
-    }
-    Some(trimmed[start..=end].trim())
+    None
 }
 
 #[cfg(test)]
@@ -9011,6 +9001,22 @@ mod tests {
         assert_eq!(
             extract_json_candidate("```json\n{\"ok\":true}\n```"),
             Some("{\"ok\":true}")
+        );
+    }
+
+    #[test]
+    fn extracts_json_after_non_json_bracket_prefix() {
+        assert_eq!(
+            extract_json_candidate("[INFO] model output: {\"ok\": true}"),
+            Some("{\"ok\": true}")
+        );
+    }
+
+    #[test]
+    fn extracts_json_array_candidate() {
+        assert_eq!(
+            extract_json_candidate("prefix [{\"ok\": true}] suffix"),
+            Some("[{\"ok\": true}]")
         );
     }
 
