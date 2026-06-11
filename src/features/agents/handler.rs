@@ -312,6 +312,18 @@ pub async fn preview_job_resume(
     Ok(Json(ApiResponse::success("任务续跑预览已生成", result)))
 }
 
+pub async fn resume_job(
+    State(state): State<Arc<AppState>>,
+    current_user: CurrentUser,
+    Path((novel_id, job_id)): Path<(i32, i32)>,
+) -> AppResult<Json<ApiResponse<AgentJobResponse>>> {
+    let result = state
+        .creation_agents
+        .resume_job(current_user.user_id, novel_id, job_id)
+        .await?;
+    Ok(Json(ApiResponse::success("续跑任务已创建", result)))
+}
+
 pub async fn list_job_events(
     State(state): State<Arc<AppState>>,
     current_user: CurrentUser,

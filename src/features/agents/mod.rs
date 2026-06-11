@@ -48,6 +48,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/jobs/revision-run", post(handler::create_revision_run_job))
         .route("/jobs/{job_id}/cancel", post(handler::cancel_job))
         .route("/jobs/{job_id}/retry", post(handler::retry_job))
+        .route("/jobs/{job_id}/resume", post(handler::resume_job))
         .route(
             "/jobs/{job_id}/resume-preview",
             get(handler::preview_job_resume),

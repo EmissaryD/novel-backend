@@ -1604,6 +1604,88 @@ impl CreationAgentService {
         preview_agent_job_resume(&job)
     }
 
+    pub async fn resume_job(
+        &self,
+        user_id: Uuid,
+        novel_id: i32,
+        job_id: i32,
+    ) -> AppResult<AgentJobResponse> {
+        let job = self.find_owned_agent_job(user_id, novel_id, job_id).await?;
+        let preview = preview_agent_job_resume(&job)?;
+        if !preview.resumable {
+            return Err(AppError::conflict(
+                preview
+                    .reason
+                    .unwrap_or_else(|| "当前任务没有可续跑内容".to_string()),
+            ));
+        }
+
+        let resume_job_type = preview
+            .resume_job_type
+            .clone()
+            .ok_or_else(|| AppError::internal("续跑预览缺少任务类型"))?;
+        let request_payload = preview
+            .request_payload
+            .clone()
+            .ok_or_else(|| AppError::internal("续跑预览缺少请求载荷"))?;
+
+        let resumed = match resume_job_type.as_str() {
+            "creation_run" => {
+                let req = serde_json::from_value::<RunCreationRequest>(request_payload)
+                    .map_err(|err| AppError::internal(format!("续跑请求反序列化失败: {err}")))?;
+                self.create_creation_run_job(user_id, novel_id, req).await?
+            }
+            "chapter_batch" => {
+                let req = serde_json::from_value::<RunChapterBatchRequest>(request_payload)
+                    .map_err(|err| AppError::internal(format!("续跑请求反序列化失败: {err}")))?;
+                self.create_chapter_batch_job(user_id, novel_id, req)
+                    .await?
+            }
+            "novel_qa" => {
+                let req = serde_json::from_value::<QaNovelRequest>(request_payload)
+                    .map_err(|err| AppError::internal(format!("续跑请求反序列化失败: {err}")))?;
+                self.create_novel_qa_job(user_id, novel_id, req).await?
+            }
+            "revision_plan" => {
+                let req = serde_json::from_value::<PlanNovelRevisionRequest>(request_payload)
+                    .map_err(|err| AppError::internal(format!("续跑请求反序列化失败: {err}")))?;
+                self.create_revision_plan_job(user_id, novel_id, req)
+                    .await?
+            }
+            "revision_run" => {
+                let req =
+                    serde_json::from_value::<ExecuteNovelRevisionPlanRequest>(request_payload)
+                        .map_err(|err| {
+                            AppError::internal(format!("续跑请求反序列化失败: {err}"))
+                        })?;
+                self.create_revision_run_job(user_id, novel_id, req).await?
+            }
+            "full_pipeline" => {
+                let req = serde_json::from_value::<RunCreationPipelineRequest>(request_payload)
+                    .map_err(|err| AppError::internal(format!("续跑请求反序列化失败: {err}")))?;
+                self.create_full_pipeline_job(user_id, novel_id, req)
+                    .await?
+            }
+            _ => return Err(AppError::bad_request("未知任务类型，无法续跑")),
+        };
+
+        let _ = self
+            .insert_agent_job_event_payload(
+                job_id,
+                "resumed",
+                json!({
+                    "type": "resumed",
+                    "new_job_id": resumed.id,
+                    "job_type": resumed.job_type,
+                    "completed_stages": preview.completed_stages,
+                    "completed_chapters": preview.completed_chapters,
+                }),
+            )
+            .await;
+
+        Ok(resumed)
+    }
+
     pub async fn list_jobs(
         &self,
         user_id: Uuid,
