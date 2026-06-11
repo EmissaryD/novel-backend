@@ -3144,10 +3144,19 @@ impl CreationAgentService {
         let mut processed_steps = 0;
 
         for (chapter_index, tasks) in &grouped_tasks {
-            if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
-                .await?
-            {
+            if self.is_agent_job_cancel_requested(job_id).await? {
+                let response = revision_run_response(
+                    novel_id,
+                    grouped_tasks.len(),
+                    task_count,
+                    completed_steps,
+                    failed_steps,
+                    std::mem::take(&mut chapters),
+                );
+                let result_payload = serde_json::to_value(&response)
+                    .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
+                self.finish_agent_job_if_cancel_requested(job_id, Some(result_payload))
+                    .await?;
                 return Ok(());
             }
 
@@ -3281,10 +3290,18 @@ impl CreationAgentService {
         let mut processed_steps = 0;
 
         for chapter_index in req.start_chapter_index..=req.end_chapter_index {
-            if self
-                .finish_agent_job_if_cancel_requested(job_id, None)
-                .await?
-            {
+            if self.is_agent_job_cancel_requested(job_id).await? {
+                let response = chapter_batch_response(
+                    novel_id,
+                    &req,
+                    completed_steps,
+                    failed_steps,
+                    std::mem::take(&mut chapters),
+                );
+                let result_payload = serde_json::to_value(&response)
+                    .map_err(|err| AppError::internal(format!("任务结果序列化失败: {err}")))?;
+                self.finish_agent_job_if_cancel_requested(job_id, Some(result_payload))
+                    .await?;
                 return Ok(());
             }
 
