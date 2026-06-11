@@ -1,3 +1,4 @@
+use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -19,6 +20,32 @@ use super::{
 /// 辅助函数：将 JSON Value 转换为字符串
 fn json_to_string(value: serde_json::Value) -> AppResult<String> {
     serde_json::to_string(&value).map_err(|e| AppError::internal(format!("JSON序列化失败: {}", e)))
+}
+
+fn parse_json_response<T: DeserializeOwned>(response: &str) -> AppResult<T> {
+    let json = extract_json_candidate(response)
+        .ok_or_else(|| AppError::bad_request("AI响应中没有JSON对象"))?;
+    serde_json::from_str(json).map_err(|e| AppError::bad_request(&format!("JSON解析失败: {}", e)))
+}
+
+fn extract_json_candidate(response: &str) -> Option<&str> {
+    let trimmed = response.trim();
+    for (start, ch) in trimmed.char_indices() {
+        if !matches!(ch, '{' | '[') {
+            continue;
+        }
+
+        let candidate = &trimmed[start..];
+        let mut stream =
+            serde_json::Deserializer::from_str(candidate).into_iter::<serde_json::Value>();
+        if let Some(Ok(_)) = stream.next() {
+            let end = stream.byte_offset();
+            if end > 0 {
+                return Some(candidate[..end].trim());
+            }
+        }
+    }
+    None
 }
 
 #[derive(Clone)]
@@ -1075,8 +1102,7 @@ impl BlueprintService {
             _ => return Ok((self.build_checklist_from_blueprint(blueprint), None)),
         };
 
-        // 解析 JSON 响应
-        let extracted: serde_json::Value = match serde_json::from_str(&content) {
+        let extracted: serde_json::Value = match parse_json_response(&content) {
             Ok(v) => v,
             Err(_) => return Ok((self.build_checklist_from_blueprint(blueprint), None)),
         };
@@ -1556,29 +1582,53 @@ impl BlueprintService {
 
     /// 解析AI返回的小说信息JSON
     fn parse_novel_info(response: &str) -> AppResult<super::dto::ExtractedNovelInfo> {
-        // 尝试提取JSON部分
-        let json_str = if response.contains("```json") {
-            // 提取代码块中的JSON
-            let start = response.find("```json").map(|i| i + 7).unwrap_or(0);
-            let end = response[start..]
-                .find("```")
-                .map(|i| start + i)
-                .unwrap_or(response.len());
-            &response[start..end]
-        } else if response.contains('{') {
-            // 尝试找到JSON对象
-            let start = response.find('{').unwrap_or(0);
-            let end = response.rfind('}').map(|i| i + 1).unwrap_or(response.len());
-            &response[start..end]
-        } else {
-            response
-        };
+        parse_json_response(response)
+    }
+}
 
-        let info: super::dto::ExtractedNovelInfo =
-            serde_json::from_str(json_str.trim()).map_err(|e| {
-                AppError::bad_request(&format!("JSON解析失败: {}，原始响应: {}", e, json_str))
-            })?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        Ok(info)
+    fn novel_info_json() -> &'static str {
+        r#"{
+            "name": "测试小说",
+            "description": "简介",
+            "genre": "都市奇幻",
+            "topic": "成长",
+            "worldview": "现代都市存在隐秘超凡体系",
+            "outline": "主角逐步揭开城市秘密",
+            "total_chapters": 30,
+            "protagonist_name": "林川",
+            "protagonist_description": "谨慎但有行动力"
+        }"#
+    }
+
+    #[test]
+    fn parses_novel_info_from_fenced_json() {
+        let response = format!("```json\n{}\n```", novel_info_json());
+
+        let info = BlueprintService::parse_novel_info(&response).expect("json should parse");
+
+        assert_eq!(info.name, "测试小说");
+        assert_eq!(info.total_chapters, 30);
+    }
+
+    #[test]
+    fn parses_novel_info_after_non_json_bracket_prefix() {
+        let response = format!("[INFO] extracted fields: {}", novel_info_json());
+
+        let info = BlueprintService::parse_novel_info(&response).expect("json should parse");
+
+        assert_eq!(info.genre, "都市奇幻");
+        assert_eq!(info.protagonist_name, "林川");
+    }
+
+    #[test]
+    fn extracts_first_valid_json_candidate() {
+        assert_eq!(
+            extract_json_candidate("[INFO] {\"ok\": true} trailing"),
+            Some("{\"ok\": true}")
+        );
     }
 }
