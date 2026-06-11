@@ -169,6 +169,8 @@ DELETE /api/v1/novels/{novel_id}/{resource}/{id}     # 删除
 
 后台任务由当前服务进程执行。服务启动时会自动将上次进程遗留的 `queued`、`running` 或 `cancel_requested` 任务恢复到 `failed` 或 `cancelled` 终态，并写入任务事件；需要继续执行时可调用 retry 接口按原请求重新创建任务，或调用 resume-preview / resume 预览并创建只覆盖未完成阶段/章节的续跑任务。任务列表接口只返回摘要和 `has_result_payload` 标记，完整 `request_payload` / `result_payload` 通过任务详情接口获取。同一本小说同一时间只允许一个写入型后台任务运行，包括基础创作、章节批处理、修订执行和完整流水线。基础创作会逐阶段写入进度和事件，完整流水线的基础创作阶段会额外写入 `bootstrap_stage_finished` 子事件。章节批处理和修订执行会在章节步骤之间响应取消请求，并保留已完成步骤的进度、事件和可查询的部分结果。
 
+完整流水线默认启用基础创作、章节流水线、整书 QA、修订计划，并随修订计划启用修订执行；导出默认关闭。显式提供 `revision_run_request` 或 `export_query` 会启用对应阶段，除非 `revision_run` 或 `export` 明确设置为 `false`。
+
 `run` 默认执行完整基础阶段，可通过 `stages` 限定：
 
 ```json

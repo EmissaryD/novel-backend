@@ -6554,10 +6554,10 @@ fn creation_pipeline_step_enabled(
         CreationPipelineStep::ChapterBatch => req.chapter_batch.unwrap_or(true),
         CreationPipelineStep::NovelQa => req.novel_qa.unwrap_or(true),
         CreationPipelineStep::RevisionPlan => req.revision_plan.unwrap_or(true),
-        CreationPipelineStep::RevisionRun => req
-            .revision_run
-            .unwrap_or_else(|| req.revision_plan.unwrap_or(true)),
-        CreationPipelineStep::Export => req.export.unwrap_or(false),
+        CreationPipelineStep::RevisionRun => req.revision_run.unwrap_or_else(|| {
+            req.revision_run_request.is_some() || req.revision_plan.unwrap_or(true)
+        }),
+        CreationPipelineStep::Export => req.export.unwrap_or_else(|| req.export_query.is_some()),
     }
 }
 
@@ -9049,6 +9049,52 @@ mod tests {
                 CreationPipelineStep::RevisionRun,
             ]
         );
+    }
+
+    #[test]
+    fn enables_pipeline_revision_run_when_explicit_request_is_present() {
+        let novel = export_test_novel();
+        let mut req = pipeline_request();
+        req.creation_run = Some(false);
+        req.chapter_batch = Some(false);
+        req.novel_qa = Some(false);
+        req.revision_plan = Some(false);
+        req.revision_run_request = Some(revision_run_request());
+
+        assert_eq!(
+            creation_pipeline_steps(&req),
+            vec![CreationPipelineStep::RevisionRun]
+        );
+        assert!(validate_creation_pipeline_request(&novel, &req).is_ok());
+    }
+
+    #[test]
+    fn enables_pipeline_export_when_explicit_query_is_present() {
+        let novel = export_test_novel();
+        let mut req = pipeline_request();
+        req.creation_run = Some(false);
+        req.chapter_batch = Some(false);
+        req.novel_qa = Some(false);
+        req.revision_plan = Some(false);
+        req.revision_run = Some(false);
+        req.export_query = Some(ExportNovelQuery {
+            format: Some("markdown".to_string()),
+            status: None,
+            include_empty: None,
+            include_metadata: Some(true),
+            start_chapter_index: Some(1),
+            end_chapter_index: Some(1),
+        });
+
+        let preview = preview_creation_pipeline(&novel, &req).expect("preview should be valid");
+
+        assert_eq!(
+            creation_pipeline_steps(&req),
+            vec![CreationPipelineStep::Export]
+        );
+        assert_eq!(preview.progress_total, 1);
+        assert_eq!(preview.stages.len(), 1);
+        assert_eq!(preview.stages[0].step, CreationPipelineStep::Export);
     }
 
     #[test]
