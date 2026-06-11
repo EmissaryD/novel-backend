@@ -372,7 +372,7 @@ pub struct CreationPipelinePreviewStage {
     pub request: Option<Value>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CreationPipelineStageResult {
     pub step: CreationPipelineStep,
     pub title: &'static str,

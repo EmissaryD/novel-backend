@@ -1942,6 +1942,18 @@ impl CreationAgentService {
                     &mut stages,
                 )
                 .await?;
+            if self
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
+                .await?
+            {
+                return Ok(());
+            }
         }
 
         if !stopped && creation_pipeline_step_enabled(&req, CreationPipelineStep::ChapterBatch) {
@@ -2017,6 +2029,18 @@ impl CreationAgentService {
                     &mut stages,
                 )
                 .await?;
+            if self
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
+                .await?
+            {
+                return Ok(());
+            }
         }
 
         if !stopped && creation_pipeline_step_enabled(&req, CreationPipelineStep::NovelQa) {
@@ -2061,6 +2085,18 @@ impl CreationAgentService {
                     &mut stages,
                 )
                 .await?;
+            if self
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
+                .await?
+            {
+                return Ok(());
+            }
         }
 
         if !stopped && creation_pipeline_step_enabled(&req, CreationPipelineStep::RevisionPlan) {
@@ -2107,6 +2143,18 @@ impl CreationAgentService {
                     &mut stages,
                 )
                 .await?;
+            if self
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
+                .await?
+            {
+                return Ok(());
+            }
         }
 
         if !stopped && creation_pipeline_step_enabled(&req, CreationPipelineStep::RevisionRun) {
@@ -2206,6 +2254,18 @@ impl CreationAgentService {
                                 &mut stages,
                             )
                             .await?;
+                        if self
+                            .finish_full_pipeline_if_cancel_requested(
+                                job_id,
+                                novel_id,
+                                completed_steps,
+                                failed_steps,
+                                &stages,
+                            )
+                            .await?
+                        {
+                            return Ok(());
+                        }
                         None
                     }
                     None => Some(pipeline_stage_result(
@@ -2228,6 +2288,18 @@ impl CreationAgentService {
                         &mut stages,
                     )
                     .await?;
+                if self
+                    .finish_full_pipeline_if_cancel_requested(
+                        job_id,
+                        novel_id,
+                        completed_steps,
+                        failed_steps,
+                        &stages,
+                    )
+                    .await?
+                {
+                    return Ok(());
+                }
             }
         }
 
@@ -2269,6 +2341,18 @@ impl CreationAgentService {
                 &mut stages,
             )
             .await?;
+            if self
+                .finish_full_pipeline_if_cancel_requested(
+                    job_id,
+                    novel_id,
+                    completed_steps,
+                    failed_steps,
+                    &stages,
+                )
+                .await?
+            {
+                return Ok(());
+            }
         }
 
         let status = pipeline_response_status(&stages, continue_on_error);
@@ -2445,11 +2529,34 @@ impl CreationAgentService {
         )
         .await?;
         stages.push(stage_result);
-        let response = cancelled_pipeline_response(novel_id, completed_steps, failed_steps, stages);
+        self.finish_full_pipeline_if_cancel_requested(
+            job_id,
+            novel_id,
+            completed_steps,
+            failed_steps,
+            &stages,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn finish_full_pipeline_if_cancel_requested(
+        &self,
+        job_id: i32,
+        novel_id: i32,
+        completed_steps: u32,
+        failed_steps: u32,
+        stages: &[CreationPipelineStageResult],
+    ) -> AppResult<bool> {
+        if !self.is_agent_job_cancel_requested(job_id).await? {
+            return Ok(false);
+        }
+
+        let response =
+            cancelled_pipeline_response(novel_id, completed_steps, failed_steps, stages.to_vec());
         let result_payload = pipeline_result_value(&response)?;
         self.finish_agent_job_if_cancel_requested(job_id, Some(result_payload))
-            .await?;
-        Ok(())
+            .await
     }
 
     async fn run_pipeline_chapter_batch_stage(
