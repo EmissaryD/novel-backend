@@ -22,9 +22,9 @@ CREATE TABLE IF NOT EXISTS blueprints (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_blueprints_novel_id ON blueprints (novel_id);
+CREATE INDEX IF NOT EXISTS idx_blueprints_novel_id ON blueprints (novel_id);
 
-CREATE TRIGGER trg_blueprints_updated_at
+CREATE OR REPLACE TRIGGER trg_blueprints_updated_at
     BEFORE UPDATE ON blueprints
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -39,5 +39,5 @@ CREATE TABLE IF NOT EXISTS concept_messages (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_concept_messages_blueprint_id ON concept_messages (blueprint_id);
-CREATE INDEX idx_concept_messages_created_at ON concept_messages (blueprint_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_concept_messages_blueprint_id ON concept_messages (blueprint_id);
+CREATE INDEX IF NOT EXISTS idx_concept_messages_created_at ON concept_messages (blueprint_id, created_at);

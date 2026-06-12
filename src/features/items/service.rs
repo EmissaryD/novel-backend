@@ -38,6 +38,7 @@ impl ItemService {
             req.current_owner_force_id,
             req.current_location_id,
             req.first_appearance_chapter_id,
+            None,
         )
         .await?;
         let item = self
@@ -88,7 +89,7 @@ impl ItemService {
         novel_id: i32,
         pagination: PaginationQuery,
     ) -> AppResult<PaginatedResponse<ItemDto>> {
-        self.verify_novel_owner(user_id, novel_id).await?;
+        self.ensure_novel_owner(user_id, novel_id).await?;
         let total = self.repo.count_by_novel(novel_id).await?;
         let list = self
             .repo
@@ -126,6 +127,7 @@ impl ItemService {
             req.current_owner_force_id.value().copied(),
             req.current_location_id.value().copied(),
             req.first_appearance_chapter_id.value().copied(),
+            req.state_change_chapter_id,
         )
         .await?;
         let item = self
@@ -152,6 +154,7 @@ impl ItemService {
                 req.is_plot_item,
                 req.first_appearance_chapter_id.as_ref(),
                 req.notes.as_deref(),
+                req.state_change_chapter_id,
             )
             .await?;
         Ok(item.into())
@@ -182,10 +185,6 @@ impl ItemService {
         Ok(())
     }
 
-    async fn verify_novel_owner(&self, user_id: Uuid, novel_id: i32) -> AppResult<()> {
-        self.ensure_novel_owner(user_id, novel_id).await
-    }
-
     async fn ensure_references_belong_to_novel(
         &self,
         novel_id: i32,
@@ -193,6 +192,7 @@ impl ItemService {
         owner_force_id: Option<i32>,
         location_id: Option<i32>,
         first_chapter_id: Option<i32>,
+        state_change_chapter_id: Option<i32>,
     ) -> AppResult<()> {
         if let Some(character_id) = owner_character_id {
             if !self
@@ -224,6 +224,15 @@ impl ItemService {
                 .await?
             {
                 return Err(AppError::bad_request("首次登场章节不存在于当前小说"));
+            }
+        }
+        if let Some(chapter_id) = state_change_chapter_id {
+            if !self
+                .repo
+                .chapter_belongs_to_novel(chapter_id, novel_id)
+                .await?
+            {
+                return Err(AppError::bad_request("状态变更章节不存在于当前小说"));
             }
         }
         Ok(())

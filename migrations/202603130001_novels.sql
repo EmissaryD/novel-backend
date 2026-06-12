@@ -15,9 +15,9 @@ CREATE TABLE IF NOT EXISTS novels (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_novels_user_id ON novels (user_id);
+CREATE INDEX IF NOT EXISTS idx_novels_user_id ON novels (user_id);
 
-CREATE TRIGGER trg_novels_updated_at
+CREATE OR REPLACE TRIGGER trg_novels_updated_at
     BEFORE UPDATE ON novels
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS writing_configs (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TRIGGER trg_writing_configs_updated_at
+CREATE OR REPLACE TRIGGER trg_writing_configs_updated_at
     BEFORE UPDATE ON writing_configs
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -58,9 +58,9 @@ CREATE TABLE IF NOT EXISTS forces (
     UNIQUE (novel_id, name)
 );
 
-CREATE INDEX idx_forces_novel_id ON forces (novel_id);
+CREATE INDEX IF NOT EXISTS idx_forces_novel_id ON forces (novel_id);
 
-CREATE TRIGGER trg_forces_updated_at
+CREATE OR REPLACE TRIGGER trg_forces_updated_at
     BEFORE UPDATE ON forces
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -90,23 +90,39 @@ CREATE TABLE IF NOT EXISTS characters (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_characters_novel_id ON characters (novel_id);
-CREATE INDEX idx_characters_force_id ON characters (force_id);
+CREATE INDEX IF NOT EXISTS idx_characters_novel_id ON characters (novel_id);
+CREATE INDEX IF NOT EXISTS idx_characters_force_id ON characters (force_id);
 
-CREATE TRIGGER trg_characters_updated_at
+CREATE OR REPLACE TRIGGER trg_characters_updated_at
     BEFORE UPDATE ON characters
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
 
 -- 添加延迟外键: novels.protagonist_id -> characters.id
-ALTER TABLE novels
-    ADD CONSTRAINT fk_novels_protagonist
-    FOREIGN KEY (protagonist_id) REFERENCES characters(id) ON DELETE SET NULL;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'fk_novels_protagonist'
+    ) THEN
+        ALTER TABLE novels
+            ADD CONSTRAINT fk_novels_protagonist
+            FOREIGN KEY (protagonist_id) REFERENCES characters(id) ON DELETE SET NULL;
+    END IF;
+END;
+$$;
 
 -- forces.leader_character_id -> characters.id
-ALTER TABLE forces
-    ADD CONSTRAINT fk_forces_leader
-    FOREIGN KEY (leader_character_id) REFERENCES characters(id) ON DELETE SET NULL;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'fk_forces_leader'
+    ) THEN
+        ALTER TABLE forces
+            ADD CONSTRAINT fk_forces_leader
+            FOREIGN KEY (leader_character_id) REFERENCES characters(id) ON DELETE SET NULL;
+    END IF;
+END;
+$$;
 
 -- character_relationships: 角色关系
 CREATE TABLE IF NOT EXISTS character_relationships (
@@ -122,10 +138,10 @@ CREATE TABLE IF NOT EXISTS character_relationships (
     UNIQUE (novel_id, character_id, related_character_id, relation_type)
 );
 
-CREATE INDEX idx_character_relationships_character_id ON character_relationships (character_id);
-CREATE INDEX idx_character_relationships_related_character_id ON character_relationships (related_character_id);
+CREATE INDEX IF NOT EXISTS idx_character_relationships_character_id ON character_relationships (character_id);
+CREATE INDEX IF NOT EXISTS idx_character_relationships_related_character_id ON character_relationships (related_character_id);
 
-CREATE TRIGGER trg_character_relationships_updated_at
+CREATE OR REPLACE TRIGGER trg_character_relationships_updated_at
     BEFORE UPDATE ON character_relationships
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -141,10 +157,10 @@ CREATE TABLE IF NOT EXISTS world_settings (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_world_settings_novel_id ON world_settings (novel_id);
-CREATE UNIQUE INDEX idx_world_settings_novel_category_name ON world_settings (novel_id, category, name);
+CREATE INDEX IF NOT EXISTS idx_world_settings_novel_id ON world_settings (novel_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_world_settings_novel_category_name ON world_settings (novel_id, category, name);
 
-CREATE TRIGGER trg_world_settings_updated_at
+CREATE OR REPLACE TRIGGER trg_world_settings_updated_at
     BEFORE UPDATE ON world_settings
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -161,11 +177,11 @@ CREATE TABLE IF NOT EXISTS locations (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_locations_novel_id ON locations (novel_id);
-CREATE INDEX idx_locations_parent ON locations (parent_location_id);
-CREATE INDEX idx_locations_faction ON locations (faction_id);
+CREATE INDEX IF NOT EXISTS idx_locations_novel_id ON locations (novel_id);
+CREATE INDEX IF NOT EXISTS idx_locations_parent ON locations (parent_location_id);
+CREATE INDEX IF NOT EXISTS idx_locations_faction ON locations (faction_id);
 
-CREATE TRIGGER trg_locations_updated_at
+CREATE OR REPLACE TRIGGER trg_locations_updated_at
     BEFORE UPDATE ON locations
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -187,9 +203,9 @@ CREATE TABLE IF NOT EXISTS outlines (
     UNIQUE (novel_id, chapter_index)
 );
 
-CREATE INDEX idx_outlines_novel_id ON outlines (novel_id);
+CREATE INDEX IF NOT EXISTS idx_outlines_novel_id ON outlines (novel_id);
 
-CREATE TRIGGER trg_outlines_updated_at
+CREATE OR REPLACE TRIGGER trg_outlines_updated_at
     BEFORE UPDATE ON outlines
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -211,10 +227,10 @@ CREATE TABLE IF NOT EXISTS chapters (
     UNIQUE (novel_id, chapter_index)
 );
 
-CREATE INDEX idx_chapters_novel_id ON chapters (novel_id);
-CREATE INDEX idx_chapters_outline_id ON chapters (outline_id);
+CREATE INDEX IF NOT EXISTS idx_chapters_novel_id ON chapters (novel_id);
+CREATE INDEX IF NOT EXISTS idx_chapters_outline_id ON chapters (outline_id);
 
-CREATE TRIGGER trg_chapters_updated_at
+CREATE OR REPLACE TRIGGER trg_chapters_updated_at
     BEFORE UPDATE ON chapters
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -233,7 +249,7 @@ CREATE TABLE IF NOT EXISTS chapter_versions (
     UNIQUE (chapter_id, version)
 );
 
-CREATE INDEX idx_chapter_versions_chapter_id ON chapter_versions (chapter_id);
+CREATE INDEX IF NOT EXISTS idx_chapter_versions_chapter_id ON chapter_versions (chapter_id);
 
 -- plot_points: 剧情点
 CREATE TABLE IF NOT EXISTS plot_points (
@@ -250,12 +266,12 @@ CREATE TABLE IF NOT EXISTS plot_points (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_plot_points_novel_id ON plot_points (novel_id);
-CREATE INDEX idx_plot_points_chapter_id ON plot_points (chapter_id);
-CREATE INDEX idx_plot_points_outline_id ON plot_points (outline_id);
-CREATE INDEX idx_plot_points_character_id ON plot_points (related_character_id);
+CREATE INDEX IF NOT EXISTS idx_plot_points_novel_id ON plot_points (novel_id);
+CREATE INDEX IF NOT EXISTS idx_plot_points_chapter_id ON plot_points (chapter_id);
+CREATE INDEX IF NOT EXISTS idx_plot_points_outline_id ON plot_points (outline_id);
+CREATE INDEX IF NOT EXISTS idx_plot_points_character_id ON plot_points (related_character_id);
 
-CREATE TRIGGER trg_plot_points_updated_at
+CREATE OR REPLACE TRIGGER trg_plot_points_updated_at
     BEFORE UPDATE ON plot_points
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -288,16 +304,16 @@ CREATE TABLE IF NOT EXISTS items (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_items_novel_id ON items (novel_id);
-CREATE INDEX idx_items_owner_character ON items (current_owner_character_id);
-CREATE INDEX idx_items_owner_force ON items (current_owner_force_id);
-CREATE INDEX idx_items_location ON items (current_location_id);
-CREATE INDEX idx_items_first_chapter ON items (first_appearance_chapter_id);
-CREATE INDEX idx_items_novel_name ON items (novel_id, name);
-CREATE INDEX idx_items_novel_status ON items (novel_id, status);
-CREATE INDEX idx_items_novel_plot ON items (novel_id, is_plot_item);
+CREATE INDEX IF NOT EXISTS idx_items_novel_id ON items (novel_id);
+CREATE INDEX IF NOT EXISTS idx_items_owner_character ON items (current_owner_character_id);
+CREATE INDEX IF NOT EXISTS idx_items_owner_force ON items (current_owner_force_id);
+CREATE INDEX IF NOT EXISTS idx_items_location ON items (current_location_id);
+CREATE INDEX IF NOT EXISTS idx_items_first_chapter ON items (first_appearance_chapter_id);
+CREATE INDEX IF NOT EXISTS idx_items_novel_name ON items (novel_id, name);
+CREATE INDEX IF NOT EXISTS idx_items_novel_status ON items (novel_id, status);
+CREATE INDEX IF NOT EXISTS idx_items_novel_plot ON items (novel_id, is_plot_item);
 
-CREATE TRIGGER trg_items_updated_at
+CREATE OR REPLACE TRIGGER trg_items_updated_at
     BEFORE UPDATE ON items
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -322,10 +338,10 @@ CREATE TABLE IF NOT EXISTS item_state_logs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_item_state_logs_novel_id ON item_state_logs (novel_id);
-CREATE INDEX idx_item_state_logs_item_id ON item_state_logs (item_id);
-CREATE INDEX idx_item_state_logs_chapter_id ON item_state_logs (chapter_id);
-CREATE INDEX idx_item_state_logs_actor ON item_state_logs (actor_character_id);
+CREATE INDEX IF NOT EXISTS idx_item_state_logs_novel_id ON item_state_logs (novel_id);
+CREATE INDEX IF NOT EXISTS idx_item_state_logs_item_id ON item_state_logs (item_id);
+CREATE INDEX IF NOT EXISTS idx_item_state_logs_chapter_id ON item_state_logs (chapter_id);
+CREATE INDEX IF NOT EXISTS idx_item_state_logs_actor ON item_state_logs (actor_character_id);
 
 -- foreshadowings: 伏笔
 CREATE TABLE IF NOT EXISTS foreshadowings (
@@ -350,17 +366,17 @@ CREATE TABLE IF NOT EXISTS foreshadowings (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_foreshadowings_novel_id ON foreshadowings (novel_id);
-CREATE INDEX idx_foreshadowings_source_outline ON foreshadowings (source_outline_id);
-CREATE INDEX idx_foreshadowings_source_chapter ON foreshadowings (source_chapter_id);
-CREATE INDEX idx_foreshadowings_payoff_outline ON foreshadowings (payoff_outline_id);
-CREATE INDEX idx_foreshadowings_payoff_chapter ON foreshadowings (payoff_chapter_id);
-CREATE INDEX idx_foreshadowings_character ON foreshadowings (related_character_id);
-CREATE INDEX idx_foreshadowings_item ON foreshadowings (related_item_id);
-CREATE INDEX idx_foreshadowings_novel_status ON foreshadowings (novel_id, status);
-CREATE INDEX idx_foreshadowings_novel_importance ON foreshadowings (novel_id, importance);
+CREATE INDEX IF NOT EXISTS idx_foreshadowings_novel_id ON foreshadowings (novel_id);
+CREATE INDEX IF NOT EXISTS idx_foreshadowings_source_outline ON foreshadowings (source_outline_id);
+CREATE INDEX IF NOT EXISTS idx_foreshadowings_source_chapter ON foreshadowings (source_chapter_id);
+CREATE INDEX IF NOT EXISTS idx_foreshadowings_payoff_outline ON foreshadowings (payoff_outline_id);
+CREATE INDEX IF NOT EXISTS idx_foreshadowings_payoff_chapter ON foreshadowings (payoff_chapter_id);
+CREATE INDEX IF NOT EXISTS idx_foreshadowings_character ON foreshadowings (related_character_id);
+CREATE INDEX IF NOT EXISTS idx_foreshadowings_item ON foreshadowings (related_item_id);
+CREATE INDEX IF NOT EXISTS idx_foreshadowings_novel_status ON foreshadowings (novel_id, status);
+CREATE INDEX IF NOT EXISTS idx_foreshadowings_novel_importance ON foreshadowings (novel_id, importance);
 
-CREATE TRIGGER trg_foreshadowings_updated_at
+CREATE OR REPLACE TRIGGER trg_foreshadowings_updated_at
     BEFORE UPDATE ON foreshadowings
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -380,8 +396,8 @@ CREATE TABLE IF NOT EXISTS generation_logs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_generation_logs_novel_id ON generation_logs (novel_id);
-CREATE INDEX idx_generation_logs_chapter_id ON generation_logs (chapter_id);
-CREATE INDEX idx_generation_logs_outline_id ON generation_logs (outline_id);
-CREATE INDEX idx_generation_logs_novel_action ON generation_logs (novel_id, action);
-CREATE INDEX idx_generation_logs_novel_status ON generation_logs (novel_id, status);
+CREATE INDEX IF NOT EXISTS idx_generation_logs_novel_id ON generation_logs (novel_id);
+CREATE INDEX IF NOT EXISTS idx_generation_logs_chapter_id ON generation_logs (chapter_id);
+CREATE INDEX IF NOT EXISTS idx_generation_logs_outline_id ON generation_logs (outline_id);
+CREATE INDEX IF NOT EXISTS idx_generation_logs_novel_action ON generation_logs (novel_id, action);
+CREATE INDEX IF NOT EXISTS idx_generation_logs_novel_status ON generation_logs (novel_id, status);

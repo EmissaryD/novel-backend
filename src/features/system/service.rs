@@ -1,6 +1,6 @@
 use crate::{
     common::error::{AppError, AppResult},
-    features::system::{SettingResponse, SharedSystemSettingRepository},
+    features::system::{ALLOW_REGISTRATION, SettingResponse, SharedSystemSettingRepository},
 };
 
 #[derive(Clone)]
@@ -23,7 +23,19 @@ impl SystemService {
     }
 
     pub async fn set_setting(&self, key: &str, value: &str) -> AppResult<SettingResponse> {
+        validate_setting_value(key, value)?;
         let setting = self.setting_repository.set(key, value).await?;
         Ok(setting.into())
     }
+}
+
+fn validate_setting_value(key: &str, value: &str) -> AppResult<()> {
+    if key == ALLOW_REGISTRATION
+        && !matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "false")
+    {
+        return Err(AppError::bad_request(
+            "allow_registration 只能设置为 true 或 false",
+        ));
+    }
+    Ok(())
 }

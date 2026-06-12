@@ -234,6 +234,8 @@ CREATE TABLE IF NOT EXISTS item_state_logs (
     actor_character_id INTEGER REFERENCES characters(id) ON DELETE SET NULL,
     from_owner_character_id INTEGER REFERENCES characters(id) ON DELETE SET NULL,
     to_owner_character_id INTEGER REFERENCES characters(id) ON DELETE SET NULL,
+    from_owner_force_id INTEGER REFERENCES forces(id) ON DELETE SET NULL,
+    to_owner_force_id INTEGER REFERENCES forces(id) ON DELETE SET NULL,
     from_location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
     to_location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
     cooldown_remaining INTEGER NOT NULL DEFAULT 0,
@@ -399,3 +401,21 @@ CREATE TABLE IF NOT EXISTS agent_job_events (
 
 CREATE INDEX idx_agent_job_events_job_id ON agent_job_events (job_id, id);
 CREATE INDEX idx_agent_job_events_created_at ON agent_job_events (created_at);
+
+-- ========== 202603160001_data_integrity_fixes.sql ==========
+
+CREATE INDEX IF NOT EXISTS idx_item_state_logs_from_owner_character
+    ON item_state_logs (from_owner_character_id);
+CREATE INDEX IF NOT EXISTS idx_item_state_logs_to_owner_character
+    ON item_state_logs (to_owner_character_id);
+CREATE INDEX IF NOT EXISTS idx_item_state_logs_from_owner_force
+    ON item_state_logs (from_owner_force_id);
+CREATE INDEX IF NOT EXISTS idx_item_state_logs_to_owner_force
+    ON item_state_logs (to_owner_force_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_characters_novel_name_unique
+    ON characters (novel_id, name);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_novel_name_unique
+    ON locations (novel_id, name);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_items_novel_name_unique
+    ON items (novel_id, name);

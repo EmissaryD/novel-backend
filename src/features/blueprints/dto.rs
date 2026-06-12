@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
+use crate::common::patch::Patch;
+
 #[derive(Debug, Deserialize)]
 pub struct CreateBlueprintRequest {
     pub initial_message: Option<String>,
@@ -8,21 +10,36 @@ pub struct CreateBlueprintRequest {
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct UpdateBlueprintRequest {
-    pub title: Option<String>,
-    pub initial_spark: Option<String>,
-    pub genre: Option<String>,
-    pub tone: Option<String>,
-    pub prose_style: Option<String>,
-    pub protagonist_name: Option<String>,
-    pub protagonist_drive: Option<String>,
-    pub protagonist_flaw: Option<String>,
-    pub central_conflict: Option<String>,
-    pub antagonist: Option<String>,
-    pub inciting_incident: Option<String>,
-    pub core_theme: Option<String>,
-    pub working_titles: Option<Vec<String>>,
-    pub expected_chapters: Option<i32>,
-    pub final_blueprint: Option<String>,
+    #[serde(default)]
+    pub title: Patch<String>,
+    #[serde(default)]
+    pub initial_spark: Patch<String>,
+    #[serde(default)]
+    pub genre: Patch<String>,
+    #[serde(default)]
+    pub tone: Patch<String>,
+    #[serde(default)]
+    pub prose_style: Patch<String>,
+    #[serde(default)]
+    pub protagonist_name: Patch<String>,
+    #[serde(default)]
+    pub protagonist_drive: Patch<String>,
+    #[serde(default)]
+    pub protagonist_flaw: Patch<String>,
+    #[serde(default)]
+    pub central_conflict: Patch<String>,
+    #[serde(default)]
+    pub antagonist: Patch<String>,
+    #[serde(default)]
+    pub inciting_incident: Patch<String>,
+    #[serde(default)]
+    pub core_theme: Patch<String>,
+    #[serde(default)]
+    pub working_titles: Patch<Vec<String>>,
+    #[serde(default)]
+    pub expected_chapters: Patch<i32>,
+    #[serde(default)]
+    pub final_blueprint: Patch<String>,
     pub status: Option<String>,
 }
 

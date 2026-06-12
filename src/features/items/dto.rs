@@ -18,9 +18,13 @@ pub struct CreateItemRequest {
     pub current_owner_force_id: Option<i32>,
     pub current_location_id: Option<i32>,
     pub status: Option<String>,
+    #[validate(range(min = 0, message = "剩余冷却不能为负数"))]
     pub cooldown_remaining: Option<i32>,
+    #[validate(range(min = 0, message = "最大冷却不能为负数"))]
     pub max_cooldown: Option<i32>,
+    #[validate(range(min = 0, message = "耐久度不能为负数"))]
     pub durability: Option<i32>,
+    #[validate(range(min = 0, message = "最大耐久度不能为负数"))]
     pub max_durability: Option<i32>,
     pub level: Option<String>,
     pub is_plot_item: Option<bool>,
@@ -53,9 +57,13 @@ pub struct UpdateItemRequest {
     #[serde(default)]
     pub current_location_id: Patch<i32>,
     pub status: Option<String>,
+    #[validate(range(min = 0, message = "剩余冷却不能为负数"))]
     pub cooldown_remaining: Option<i32>,
+    #[validate(range(min = 0, message = "最大冷却不能为负数"))]
     pub max_cooldown: Option<i32>,
+    #[validate(range(min = 0, message = "耐久度不能为负数"))]
     pub durability: Option<i32>,
+    #[validate(range(min = 0, message = "最大耐久度不能为负数"))]
     pub max_durability: Option<i32>,
     #[serde(default)]
     pub level: Patch<String>,
@@ -64,4 +72,5 @@ pub struct UpdateItemRequest {
     pub first_appearance_chapter_id: Patch<i32>,
     #[serde(default)]
     pub notes: Patch<String>,
+    pub state_change_chapter_id: Option<i32>,
 }

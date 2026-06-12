@@ -15,12 +15,12 @@ CREATE TABLE IF NOT EXISTS agent_jobs (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_agent_jobs_novel_id ON agent_jobs (novel_id);
-CREATE INDEX idx_agent_jobs_user_id ON agent_jobs (user_id);
-CREATE INDEX idx_agent_jobs_status ON agent_jobs (status);
-CREATE INDEX idx_agent_jobs_created_at ON agent_jobs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_jobs_novel_id ON agent_jobs (novel_id);
+CREATE INDEX IF NOT EXISTS idx_agent_jobs_user_id ON agent_jobs (user_id);
+CREATE INDEX IF NOT EXISTS idx_agent_jobs_status ON agent_jobs (status);
+CREATE INDEX IF NOT EXISTS idx_agent_jobs_created_at ON agent_jobs (created_at DESC);
 
-CREATE TRIGGER trg_agent_jobs_updated_at
+CREATE OR REPLACE TRIGGER trg_agent_jobs_updated_at
     BEFORE UPDATE ON agent_jobs
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -33,5 +33,5 @@ CREATE TABLE IF NOT EXISTS agent_job_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_agent_job_events_job_id ON agent_job_events (job_id, id);
-CREATE INDEX idx_agent_job_events_created_at ON agent_job_events (created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_job_events_job_id ON agent_job_events (job_id, id);
+CREATE INDEX IF NOT EXISTS idx_agent_job_events_created_at ON agent_job_events (created_at);

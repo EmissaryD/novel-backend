@@ -5,6 +5,7 @@ use crate::common::patch::Patch;
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct CreateChapterRequest {
+    #[validate(range(min = 1, message = "章节序号必须大于 0"))]
     pub chapter_index: i32,
     pub outline_id: Option<i32>,
     pub title: Option<String>,
@@ -15,6 +16,7 @@ pub struct CreateChapterRequest {
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct UpdateChapterRequest {
+    #[validate(range(min = 1, message = "章节序号必须大于 0"))]
     pub chapter_index: Option<i32>,
     #[serde(default)]
     pub outline_id: Patch<i32>,

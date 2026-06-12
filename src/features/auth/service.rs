@@ -41,12 +41,17 @@ impl AuthService {
 
     pub async fn register(&self, payload: RegisterRequest) -> AppResult<UserProfile> {
         payload.validate().map_err(AppError::validation)?;
+        let username = payload.username.trim();
+        if !(3..=32).contains(&username.chars().count()) {
+            return Err(AppError::bad_request("用户名长度需在 3-32 之间"));
+        }
 
         // 检查是否允许注册
         let allow_setting = self.setting_repository.get(ALLOW_REGISTRATION).await?;
-        let allow_registration = allow_setting
-            .map(|s| s.value.parse::<bool>().unwrap_or(true))
-            .unwrap_or(true);
+        let allow_registration = match allow_setting {
+            Some(setting) => parse_setting_bool(ALLOW_REGISTRATION, &setting.value)?,
+            None => true,
+        };
         if !allow_registration {
             return Err(AppError::forbidden("当前禁止新用户注册"));
         }
@@ -59,7 +64,7 @@ impl AuthService {
         let password_hash = crypto::hash_password(&payload.password)?;
         let user = self
             .user_repository
-            .create_user(payload.username.trim(), &email, &password_hash)
+            .create_user(username, &email, &password_hash)
             .await?;
 
         Ok(user.into())
@@ -182,6 +187,16 @@ impl AuthService {
 
 fn normalize_email(email: &str) -> String {
     email.trim().to_ascii_lowercase()
+}
+
+fn parse_setting_bool(key: &str, value: &str) -> AppResult<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(AppError::internal(format!(
+            "系统设置 {key} 的值必须是 true 或 false"
+        ))),
+    }
 }
 
 fn current_user_from_session_and_user(

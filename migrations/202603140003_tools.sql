@@ -10,10 +10,10 @@ CREATE TABLE IF NOT EXISTS ai_tools (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_ai_tools_name ON ai_tools (name);
-CREATE INDEX idx_ai_tools_enabled ON ai_tools (is_enabled);
+CREATE INDEX IF NOT EXISTS idx_ai_tools_name ON ai_tools (name);
+CREATE INDEX IF NOT EXISTS idx_ai_tools_enabled ON ai_tools (is_enabled);
 
-CREATE TRIGGER trg_ai_tools_updated_at
+CREATE OR REPLACE TRIGGER trg_ai_tools_updated_at
     BEFORE UPDATE ON ai_tools
     FOR EACH ROW
     EXECUTE FUNCTION set_updated_at();
@@ -128,4 +128,5 @@ INSERT INTO ai_tools (name, description, parameters, is_builtin) VALUES
         "required": ["chapters"]
     }'::jsonb,
     TRUE
-);
+)
+ON CONFLICT (name) DO NOTHING;

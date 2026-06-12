@@ -165,37 +165,43 @@ impl NovelRepository {
         &self,
         novel_id: i32,
         language: Option<&str>,
-        style: Option<&str>,
-        tense: Option<&str>,
-        perspective: Option<&str>,
+        style: Patch<&str>,
+        tense: Patch<&str>,
+        perspective: Patch<&str>,
         target_words_per_chapter: Option<i32>,
-        model_name: Option<&str>,
-        temperature: Option<rust_decimal::Decimal>,
-        extra_prompt: Option<&str>,
+        model_name: Patch<&str>,
+        temperature: Patch<&rust_decimal::Decimal>,
+        extra_prompt: Patch<&str>,
     ) -> AppResult<WritingConfig> {
         sqlx::query_as::<_, WritingConfig>(
             r#"INSERT INTO writing_configs (novel_id, language, style, tense, perspective, target_words_per_chapter, model_name, temperature, extra_prompt)
                VALUES ($1, COALESCE($2, 'zh-CN'), $3, $4, $5, COALESCE($6, 3000), $7, $8, $9)
                ON CONFLICT (novel_id) DO UPDATE SET
                  language = COALESCE($2, writing_configs.language),
-                 style = COALESCE($3, writing_configs.style),
-                 tense = COALESCE($4, writing_configs.tense),
-                 perspective = COALESCE($5, writing_configs.perspective),
+                 style = CASE WHEN $10 THEN NULL WHEN $3 IS NULL THEN writing_configs.style ELSE $3 END,
+                 tense = CASE WHEN $11 THEN NULL WHEN $4 IS NULL THEN writing_configs.tense ELSE $4 END,
+                 perspective = CASE WHEN $12 THEN NULL WHEN $5 IS NULL THEN writing_configs.perspective ELSE $5 END,
                  target_words_per_chapter = COALESCE($6, writing_configs.target_words_per_chapter),
-                 model_name = COALESCE($7, writing_configs.model_name),
-                 temperature = COALESCE($8, writing_configs.temperature),
-                 extra_prompt = COALESCE($9, writing_configs.extra_prompt)
+                 model_name = CASE WHEN $13 THEN NULL WHEN $7 IS NULL THEN writing_configs.model_name ELSE $7 END,
+                 temperature = CASE WHEN $14 THEN NULL WHEN $8 IS NULL THEN writing_configs.temperature ELSE $8 END,
+                 extra_prompt = CASE WHEN $15 THEN NULL WHEN $9 IS NULL THEN writing_configs.extra_prompt ELSE $9 END
                RETURNING *"#,
         )
         .bind(novel_id)
         .bind(language)
-        .bind(style)
-        .bind(tense)
-        .bind(perspective)
+        .bind(style.value().copied())
+        .bind(tense.value().copied())
+        .bind(perspective.value().copied())
         .bind(target_words_per_chapter)
-        .bind(model_name)
-        .bind(temperature)
-        .bind(extra_prompt)
+        .bind(model_name.value().copied())
+        .bind(temperature.value().copied().copied())
+        .bind(extra_prompt.value().copied())
+        .bind(matches!(style, Patch::Null))
+        .bind(matches!(tense, Patch::Null))
+        .bind(matches!(perspective, Patch::Null))
+        .bind(matches!(model_name, Patch::Null))
+        .bind(matches!(temperature, Patch::Null))
+        .bind(matches!(extra_prompt, Patch::Null))
         .fetch_one(&self.db)
         .await
         .map_err(Into::into)

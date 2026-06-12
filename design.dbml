@@ -121,7 +121,7 @@ Table characters {
   updated_at datetime
 
   indexes {
-    (novel_id, name)
+    (novel_id, name) [unique]
     force_id
   }
 }
@@ -169,7 +169,7 @@ Table locations {
   updated_at datetime
 
   indexes {
-    (novel_id, name)
+    (novel_id, name) [unique]
     parent_location_id
     faction_id
   }
@@ -228,7 +228,7 @@ Table items {
     current_owner_force_id
     current_location_id
     first_appearance_chapter_id
-    (novel_id, name)
+    (novel_id, name) [unique]
     (novel_id, status)
     (novel_id, is_plot_item)
   }
@@ -245,6 +245,8 @@ Table item_state_logs {
   actor_character_id integer [note: '触发变更的角色']
   from_owner_character_id integer [note: '变更前持有者']
   to_owner_character_id integer [note: '变更后持有者']
+  from_owner_force_id integer [note: '变更前所属势力']
+  to_owner_force_id integer [note: '变更后所属势力']
   from_location_id integer [note: '变更前地点']
   to_location_id integer [note: '变更后地点']
   cooldown_remaining integer [default: 0, note: '变更后剩余冷却']
@@ -259,6 +261,8 @@ Table item_state_logs {
     actor_character_id
     from_owner_character_id
     to_owner_character_id
+    from_owner_force_id
+    to_owner_force_id
   }
 }
 
@@ -460,6 +464,8 @@ Ref item_log_chapter: item_state_logs.chapter_id > chapters.id
 Ref item_log_actor: item_state_logs.actor_character_id > characters.id
 Ref item_log_from_owner: item_state_logs.from_owner_character_id > characters.id
 Ref item_log_to_owner: item_state_logs.to_owner_character_id > characters.id
+Ref item_log_from_force: item_state_logs.from_owner_force_id > forces.id
+Ref item_log_to_force: item_state_logs.to_owner_force_id > forces.id
 Ref item_log_from_location: item_state_logs.from_location_id > locations.id
 Ref item_log_to_location: item_state_logs.to_location_id > locations.id
 

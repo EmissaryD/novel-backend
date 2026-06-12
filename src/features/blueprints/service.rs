@@ -1,6 +1,7 @@
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use uuid::Uuid;
+use validator::Validate;
 
 use crate::{
     common::error::{AppError, AppResult},
@@ -14,7 +15,7 @@ use super::{
         UpdateBlueprintRequest,
     },
     model::{Blueprint, BlueprintDto, ConceptChecklist, ConceptMessage, ConceptMessageDto},
-    repository::{BlueprintRepository, BlueprintUpdates},
+    repository::{BlueprintPatchUpdates, BlueprintRepository, BlueprintUpdates},
 };
 
 /// 辅助函数：将 JSON Value 转换为字符串
@@ -268,13 +269,21 @@ impl BlueprintService {
         blueprint_id: i32,
         req: UpdateBlueprintRequest,
     ) -> AppResult<BlueprintDto> {
+        req.validate().map_err(AppError::validation)?;
+        if req
+            .expected_chapters
+            .value()
+            .is_some_and(|chapters| *chapters < 1)
+        {
+            return Err(AppError::bad_request("预期章节数量必须大于 0"));
+        }
         self.find_accessible_blueprint(user_id, novel_id, blueprint_id)
             .await?;
         let blueprint = self
             .repo
-            .update(
+            .update_patch(
                 blueprint_id,
-                BlueprintUpdates {
+                BlueprintPatchUpdates {
                     title: req.title,
                     initial_spark: req.initial_spark,
                     genre: req.genre,

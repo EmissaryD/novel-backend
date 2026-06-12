@@ -135,7 +135,7 @@ impl NovelService {
                 req.perspective.as_deref(),
                 req.target_words_per_chapter,
                 req.model_name.as_deref(),
-                req.temperature,
+                req.temperature.as_ref(),
                 req.extra_prompt.as_deref(),
             )
             .await?;

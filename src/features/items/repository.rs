@@ -167,6 +167,7 @@ impl ItemRepository {
         is_plot_item: Option<bool>,
         first_appearance_chapter_id: Patch<&i32>,
         notes: Patch<&str>,
+        state_change_chapter_id: Option<i32>,
     ) -> AppResult<Item> {
         let mut tx = self.db.begin().await?;
         let existing = sqlx::query_as::<_, Item>("SELECT * FROM items WHERE id = $1 FOR UPDATE")
@@ -240,18 +241,22 @@ impl ItemRepository {
             let note = item_state_change_note(&existing, &updated);
             sqlx::query(
                 r#"INSERT INTO item_state_logs
-                   (novel_id, item_id, from_status, to_status, action,
+                   (novel_id, item_id, chapter_id, from_status, to_status, action,
                     from_owner_character_id, to_owner_character_id,
+                    from_owner_force_id, to_owner_force_id,
                     from_location_id, to_location_id, cooldown_remaining, durability, note)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"#,
             )
             .bind(updated.novel_id)
             .bind(updated.id)
+            .bind(state_change_chapter_id)
             .bind(existing.status.as_str())
             .bind(updated.status.as_str())
             .bind("manual_update")
             .bind(existing.current_owner_character_id)
             .bind(updated.current_owner_character_id)
+            .bind(existing.current_owner_force_id)
+            .bind(updated.current_owner_force_id)
             .bind(existing.current_location_id)
             .bind(updated.current_location_id)
             .bind(updated.cooldown_remaining)

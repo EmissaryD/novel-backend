@@ -143,7 +143,9 @@ impl AppError {
             "chapters_pkey" => "章节ID已存在",
 
             // 角色相关
-            "characters_novel_id_name_key" => "该角色名称已存在",
+            "characters_novel_id_name_key" | "idx_characters_novel_name_unique" => {
+                "该角色名称已存在"
+            }
             "characters_pkey" => "角色ID已存在",
 
             // 势力相关
@@ -151,11 +153,11 @@ impl AppError {
             "forces_pkey" => "势力ID已存在",
 
             // 道具相关
-            "items_novel_id_name_key" => "该道具名称已存在",
+            "items_novel_id_name_key" | "idx_items_novel_name_unique" => "该道具名称已存在",
             "items_pkey" => "道具ID已存在",
 
             // 地点相关
-            "locations_novel_id_name_key" => "该地点名称已存在",
+            "locations_novel_id_name_key" | "idx_locations_novel_name_unique" => "该地点名称已存在",
             "locations_pkey" => "地点ID已存在",
 
             // 世界观设定相关

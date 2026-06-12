@@ -12,6 +12,7 @@ pub struct CreateNovelRequest {
     pub topic: Option<String>,
     pub worldview: Option<String>,
     pub outline: Option<String>,
+    #[validate(range(min = 0, message = "总章节数不能为负数"))]
     pub total_chapters: Option<i32>,
 }
 
@@ -32,17 +33,25 @@ pub struct UpdateNovelRequest {
     #[serde(default)]
     pub protagonist_id: Patch<i32>,
     pub status: Option<String>,
+    #[validate(range(min = 0, message = "总章节数不能为负数"))]
     pub total_chapters: Option<i32>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct UpsertWritingConfigRequest {
     pub language: Option<String>,
-    pub style: Option<String>,
-    pub tense: Option<String>,
-    pub perspective: Option<String>,
+    #[serde(default)]
+    pub style: Patch<String>,
+    #[serde(default)]
+    pub tense: Patch<String>,
+    #[serde(default)]
+    pub perspective: Patch<String>,
+    #[validate(range(min = 1, message = "目标字数必须大于 0"))]
     pub target_words_per_chapter: Option<i32>,
-    pub model_name: Option<String>,
-    pub temperature: Option<rust_decimal::Decimal>,
-    pub extra_prompt: Option<String>,
+    #[serde(default)]
+    pub model_name: Patch<String>,
+    #[serde(default)]
+    pub temperature: Patch<rust_decimal::Decimal>,
+    #[serde(default)]
+    pub extra_prompt: Patch<String>,
 }
