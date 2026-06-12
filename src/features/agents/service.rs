@@ -4947,6 +4947,7 @@ impl CreationAgentService {
         name: &str,
         content: Option<&str>,
     ) -> AppResult<(WorldSetting, &'static str)> {
+        let content = clean_opt(content);
         if let Some(existing) = sqlx::query_as::<_, WorldSetting>(
             "SELECT * FROM world_settings WHERE novel_id = $1 AND category = $2 AND name = $3",
         )
@@ -4988,6 +4989,10 @@ impl CreationAgentService {
         position: Option<&str>,
         leader_character_id: Option<i32>,
     ) -> AppResult<(Force, &'static str)> {
+        let description = clean_opt(description);
+        let ideology = clean_opt(ideology);
+        let attitude = clean_opt(attitude);
+        let position = clean_opt(position);
         if let Some(existing) = self.find_force_by_name(novel_id, name).await? {
             let updated = sqlx::query_as::<_, Force>(
                 r#"UPDATE forces SET
@@ -5054,20 +5059,20 @@ impl CreationAgentService {
                    WHERE id = $1 RETURNING *"#,
             )
             .bind(existing.id)
-            .bind(spec.gender.as_deref())
+            .bind(clean_opt(spec.gender.as_deref()))
             .bind(spec.age)
-            .bind(spec.identity.as_deref())
-            .bind(spec.nickname.as_deref())
-            .bind(spec.personality.as_deref())
-            .bind(spec.appearance.as_deref())
-            .bind(spec.background.as_deref())
-            .bind(spec.goal.as_deref())
-            .bind(spec.secret.as_deref())
-            .bind(spec.ability.as_deref())
-            .bind(spec.level.as_deref())
+            .bind(clean_opt(spec.identity.as_deref()))
+            .bind(clean_opt(spec.nickname.as_deref()))
+            .bind(clean_opt(spec.personality.as_deref()))
+            .bind(clean_opt(spec.appearance.as_deref()))
+            .bind(clean_opt(spec.background.as_deref()))
+            .bind(clean_opt(spec.goal.as_deref()))
+            .bind(clean_opt(spec.secret.as_deref()))
+            .bind(clean_opt(spec.ability.as_deref()))
+            .bind(clean_opt(spec.level.as_deref()))
             .bind(force_id)
-            .bind(spec.attitude_to_protagonist.as_deref())
-            .bind(spec.position.as_deref())
+            .bind(clean_opt(spec.attitude_to_protagonist.as_deref()))
+            .bind(clean_opt(spec.position.as_deref()))
             .bind(spec.is_protagonist)
             .bind(spec.is_important)
             .fetch_one(&self.db)
@@ -5085,20 +5090,20 @@ impl CreationAgentService {
             )
             .bind(novel_id)
             .bind(name)
-            .bind(spec.gender.as_deref())
+            .bind(clean_opt(spec.gender.as_deref()))
             .bind(spec.age)
-            .bind(spec.identity.as_deref())
-            .bind(spec.nickname.as_deref())
-            .bind(spec.personality.as_deref())
-            .bind(spec.appearance.as_deref())
-            .bind(spec.background.as_deref())
-            .bind(spec.goal.as_deref())
-            .bind(spec.secret.as_deref())
-            .bind(spec.ability.as_deref())
-            .bind(spec.level.as_deref())
+            .bind(clean_opt(spec.identity.as_deref()))
+            .bind(clean_opt(spec.nickname.as_deref()))
+            .bind(clean_opt(spec.personality.as_deref()))
+            .bind(clean_opt(spec.appearance.as_deref()))
+            .bind(clean_opt(spec.background.as_deref()))
+            .bind(clean_opt(spec.goal.as_deref()))
+            .bind(clean_opt(spec.secret.as_deref()))
+            .bind(clean_opt(spec.ability.as_deref()))
+            .bind(clean_opt(spec.level.as_deref()))
             .bind(force_id)
-            .bind(spec.attitude_to_protagonist.as_deref())
-            .bind(spec.position.as_deref())
+            .bind(clean_opt(spec.attitude_to_protagonist.as_deref()))
+            .bind(clean_opt(spec.position.as_deref()))
             .bind(spec.is_protagonist)
             .bind(spec.is_important)
             .fetch_one(&self.db)
@@ -5116,6 +5121,8 @@ impl CreationAgentService {
         description: Option<&str>,
         intimacy: i32,
     ) -> AppResult<(CharacterRelationship, &'static str)> {
+        let relation_type = clean_opt(relation_type);
+        let description = clean_opt(description);
         if let Some(existing) = sqlx::query_as::<_, CharacterRelationship>(
             r#"SELECT * FROM character_relationships
                WHERE novel_id = $1 AND character_id = $2 AND related_character_id = $3
@@ -5167,6 +5174,7 @@ impl CreationAgentService {
         description: Option<&str>,
         faction_id: Option<i32>,
     ) -> AppResult<(Location, &'static str)> {
+        let description = clean_opt(description);
         if let Some(existing) = self.find_location_by_name(novel_id, name).await? {
             let updated = sqlx::query_as::<_, Location>(
                 r#"UPDATE locations SET
@@ -5229,21 +5237,21 @@ impl CreationAgentService {
                    WHERE id = $1 RETURNING *"#,
             )
             .bind(existing.id)
-            .bind(spec.category.as_deref())
-            .bind(spec.rarity.as_deref())
-            .bind(spec.description.as_deref())
-            .bind(spec.origin.as_deref())
-            .bind(spec.ability.as_deref())
-            .bind(spec.usage_rule.as_deref())
-            .bind(spec.side_effect.as_deref())
+            .bind(clean_opt(spec.category.as_deref()))
+            .bind(clean_opt(spec.rarity.as_deref()))
+            .bind(clean_opt(spec.description.as_deref()))
+            .bind(clean_opt(spec.origin.as_deref()))
+            .bind(clean_opt(spec.ability.as_deref()))
+            .bind(clean_opt(spec.usage_rule.as_deref()))
+            .bind(clean_opt(spec.side_effect.as_deref()))
             .bind(owner_character_id)
             .bind(owner_force_id)
             .bind(location_id)
-            .bind(spec.status.as_deref())
-            .bind(spec.level.as_deref())
+            .bind(clean_opt(spec.status.as_deref()))
+            .bind(clean_opt(spec.level.as_deref()))
             .bind(spec.is_plot_item)
             .bind(first_chapter_id)
-            .bind(spec.notes.as_deref())
+            .bind(clean_opt(spec.notes.as_deref()))
             .fetch_one(&self.db)
             .await?;
             Ok((updated, "updated"))
@@ -5259,21 +5267,21 @@ impl CreationAgentService {
             )
             .bind(novel_id)
             .bind(name)
-            .bind(spec.category.as_deref())
-            .bind(spec.rarity.as_deref())
-            .bind(spec.description.as_deref())
-            .bind(spec.origin.as_deref())
-            .bind(spec.ability.as_deref())
-            .bind(spec.usage_rule.as_deref())
-            .bind(spec.side_effect.as_deref())
+            .bind(clean_opt(spec.category.as_deref()))
+            .bind(clean_opt(spec.rarity.as_deref()))
+            .bind(clean_opt(spec.description.as_deref()))
+            .bind(clean_opt(spec.origin.as_deref()))
+            .bind(clean_opt(spec.ability.as_deref()))
+            .bind(clean_opt(spec.usage_rule.as_deref()))
+            .bind(clean_opt(spec.side_effect.as_deref()))
             .bind(owner_character_id)
             .bind(owner_force_id)
             .bind(location_id)
-            .bind(spec.status.as_deref())
-            .bind(spec.level.as_deref())
+            .bind(clean_opt(spec.status.as_deref()))
+            .bind(clean_opt(spec.level.as_deref()))
             .bind(spec.is_plot_item)
             .bind(first_chapter_id)
-            .bind(spec.notes.as_deref())
+            .bind(clean_opt(spec.notes.as_deref()))
             .fetch_one(&self.db)
             .await?;
             Ok((created, "created"))
@@ -5310,13 +5318,13 @@ impl CreationAgentService {
         )
         .bind(novel_id)
         .bind(spec.chapter_index)
-        .bind(spec.title.as_deref())
-        .bind(spec.summary.as_deref())
-        .bind(spec.goal.as_deref())
-        .bind(spec.conflict.as_deref())
-        .bind(spec.turning_point.as_deref())
-        .bind(spec.result.as_deref())
-        .bind(spec.foreshadowing.as_deref())
+        .bind(clean_opt(spec.title.as_deref()))
+        .bind(clean_opt(spec.summary.as_deref()))
+        .bind(clean_opt(spec.goal.as_deref()))
+        .bind(clean_opt(spec.conflict.as_deref()))
+        .bind(clean_opt(spec.turning_point.as_deref()))
+        .bind(clean_opt(spec.result.as_deref()))
+        .bind(clean_opt(spec.foreshadowing.as_deref()))
         .fetch_one(&self.db)
         .await?;
         Ok((outline, action))
@@ -5345,9 +5353,9 @@ impl CreationAgentService {
             .bind(existing.id)
             .bind(chapter_id)
             .bind(outline_id)
-            .bind(spec.r#type.as_deref())
-            .bind(spec.content.as_deref())
-            .bind(spec.status.as_deref())
+            .bind(clean_opt(spec.r#type.as_deref()))
+            .bind(clean_opt(spec.content.as_deref()))
+            .bind(clean_opt(spec.status.as_deref()))
             .bind(related_character_id)
             .fetch_one(&self.db)
             .await?;
@@ -5363,9 +5371,9 @@ impl CreationAgentService {
             .bind(chapter_id)
             .bind(outline_id)
             .bind(title)
-            .bind(spec.r#type.as_deref())
-            .bind(spec.content.as_deref())
-            .bind(spec.status.as_deref())
+            .bind(clean_opt(spec.r#type.as_deref()))
+            .bind(clean_opt(spec.content.as_deref()))
+            .bind(clean_opt(spec.status.as_deref()))
             .bind(related_character_id)
             .fetch_one(&self.db)
             .await?;
@@ -5408,18 +5416,18 @@ impl CreationAgentService {
             )
             .bind(existing.id)
             .bind(content)
-            .bind(spec.category.as_deref())
-            .bind(spec.importance.as_deref())
+            .bind(clean_opt(spec.category.as_deref()))
+            .bind(clean_opt(spec.importance.as_deref()))
             .bind(source_outline_id)
             .bind(source_chapter_id)
-            .bind(spec.expected_payoff.as_deref())
+            .bind(clean_opt(spec.expected_payoff.as_deref()))
             .bind(payoff_outline_id)
             .bind(payoff_chapter_id)
-            .bind(spec.actual_payoff_text.as_deref())
+            .bind(clean_opt(spec.actual_payoff_text.as_deref()))
             .bind(status)
             .bind(related_character_id)
             .bind(related_item_id)
-            .bind(spec.notes.as_deref())
+            .bind(clean_opt(spec.notes.as_deref()))
             .fetch_one(&self.db)
             .await?;
             Ok((updated, "updated"))
@@ -5436,18 +5444,18 @@ impl CreationAgentService {
             .bind(novel_id)
             .bind(title)
             .bind(content)
-            .bind(spec.category.as_deref())
-            .bind(spec.importance.as_deref())
+            .bind(clean_opt(spec.category.as_deref()))
+            .bind(clean_opt(spec.importance.as_deref()))
             .bind(source_outline_id)
             .bind(source_chapter_id)
-            .bind(spec.expected_payoff.as_deref())
+            .bind(clean_opt(spec.expected_payoff.as_deref()))
             .bind(payoff_outline_id)
             .bind(payoff_chapter_id)
-            .bind(spec.actual_payoff_text.as_deref())
+            .bind(clean_opt(spec.actual_payoff_text.as_deref()))
             .bind(status)
             .bind(related_character_id)
             .bind(related_item_id)
-            .bind(spec.notes.as_deref())
+            .bind(clean_opt(spec.notes.as_deref()))
             .fetch_one(&self.db)
             .await?;
             Ok((created, "created"))
@@ -9018,6 +9026,13 @@ mod tests {
             extract_json_candidate("prefix [{\"ok\": true}] suffix"),
             Some("[{\"ok\": true}]")
         );
+    }
+
+    #[test]
+    fn cleans_optional_agent_text_fields() {
+        assert_eq!(clean_opt(Some("  value  ")), Some("value"));
+        assert_eq!(clean_opt(Some("   ")), None);
+        assert_eq!(clean_opt(None), None);
     }
 
     #[test]
