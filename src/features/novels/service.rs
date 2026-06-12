@@ -72,8 +72,12 @@ impl NovelService {
     ) -> AppResult<NovelDetail> {
         req.validate().map_err(AppError::validation)?;
         self.find_owned(user_id, novel_id).await?;
-        self.ensure_character_belongs_to_novel(req.protagonist_id, novel_id, "主角角色")
-            .await?;
+        self.ensure_character_belongs_to_novel(
+            req.protagonist_id.value().copied(),
+            novel_id,
+            "主角角色",
+        )
+        .await?;
         let novel = self
             .repo
             .update(
@@ -84,7 +88,7 @@ impl NovelService {
                 req.topic.as_deref(),
                 req.worldview.as_deref(),
                 req.outline.as_deref(),
-                req.protagonist_id,
+                req.protagonist_id.as_ref(),
                 req.status.as_deref(),
                 req.total_chapters,
             )

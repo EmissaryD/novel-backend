@@ -4,6 +4,7 @@ use super::model::Force;
 use crate::common::{
     error::AppResult,
     ownership::{NovelScopedTable, row_belongs_to_novel},
+    patch::Patch,
 };
 
 #[derive(Debug, Clone)]
@@ -85,20 +86,34 @@ impl ForceRepository {
         &self,
         id: i32,
         name: Option<&str>,
-        description: Option<&str>,
-        ideology: Option<&str>,
-        attitude: Option<&str>,
-        position: Option<&str>,
-        leader_character_id: Option<i32>,
+        description: Patch<&str>,
+        ideology: Patch<&str>,
+        attitude: Patch<&str>,
+        position: Patch<&str>,
+        leader_character_id: Patch<&i32>,
     ) -> AppResult<Force> {
         sqlx::query_as::<_, Force>(
             r#"UPDATE forces SET
-                name = COALESCE($2, name), description = COALESCE($3, description),
-                ideology = COALESCE($4, ideology), attitude = COALESCE($5, attitude),
-                position = COALESCE($6, position), leader_character_id = COALESCE($7, leader_character_id)
+                name = COALESCE($2, name),
+                description = CASE WHEN $3 THEN NULL WHEN $4 IS NULL THEN description ELSE $4 END,
+                ideology = CASE WHEN $5 THEN NULL WHEN $6 IS NULL THEN ideology ELSE $6 END,
+                attitude = CASE WHEN $7 THEN NULL WHEN $8 IS NULL THEN attitude ELSE $8 END,
+                position = CASE WHEN $9 THEN NULL WHEN $10 IS NULL THEN position ELSE $10 END,
+                leader_character_id = CASE WHEN $11 THEN NULL WHEN $12 IS NULL THEN leader_character_id ELSE $12 END
                WHERE id = $1 RETURNING *"#,
         )
-        .bind(id).bind(name).bind(description).bind(ideology).bind(attitude).bind(position).bind(leader_character_id)
+        .bind(id)
+        .bind(name)
+        .bind(matches!(description, Patch::Null))
+        .bind(description.value().copied())
+        .bind(matches!(ideology, Patch::Null))
+        .bind(ideology.value().copied())
+        .bind(matches!(attitude, Patch::Null))
+        .bind(attitude.value().copied())
+        .bind(matches!(position, Patch::Null))
+        .bind(position.value().copied())
+        .bind(matches!(leader_character_id, Patch::Null))
+        .bind(leader_character_id.value().copied().copied())
         .fetch_one(&self.db).await.map_err(Into::into)
     }
 

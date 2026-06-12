@@ -3,6 +3,7 @@ use sqlx::PgPool;
 use crate::common::{
     error::AppResult,
     ownership::{NovelScopedTable, row_belongs_to_novel},
+    patch::Patch,
 };
 
 use super::model::Location;
@@ -89,24 +90,27 @@ impl LocationRepository {
         &self,
         id: i32,
         name: Option<&str>,
-        parent_location_id: Option<i32>,
-        description: Option<&str>,
-        faction_id: Option<i32>,
+        parent_location_id: Patch<&i32>,
+        description: Patch<&str>,
+        faction_id: Patch<&i32>,
     ) -> AppResult<Location> {
         sqlx::query_as::<_, Location>(
             r#"UPDATE locations SET
                 name = COALESCE($2, name),
-                parent_location_id = COALESCE($3, parent_location_id),
-                description = COALESCE($4, description),
-                faction_id = COALESCE($5, faction_id)
+                parent_location_id = CASE WHEN $3 THEN NULL WHEN $4 IS NULL THEN parent_location_id ELSE $4 END,
+                description = CASE WHEN $5 THEN NULL WHEN $6 IS NULL THEN description ELSE $6 END,
+                faction_id = CASE WHEN $7 THEN NULL WHEN $8 IS NULL THEN faction_id ELSE $8 END
                WHERE id = $1
                RETURNING *"#,
         )
         .bind(id)
         .bind(name)
-        .bind(parent_location_id)
-        .bind(description)
-        .bind(faction_id)
+        .bind(matches!(parent_location_id, Patch::Null))
+        .bind(parent_location_id.value().copied().copied())
+        .bind(matches!(description, Patch::Null))
+        .bind(description.value().copied())
+        .bind(matches!(faction_id, Patch::Null))
+        .bind(faction_id.value().copied().copied())
         .fetch_one(&self.db)
         .await
         .map_err(Into::into)

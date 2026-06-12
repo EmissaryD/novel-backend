@@ -99,8 +99,8 @@ impl WorldSettingService {
             .repo
             .update(
                 id,
-                req.category.as_deref(),
                 req.name.as_deref(),
+                req.category.as_deref(),
                 req.content.as_deref(),
             )
             .await?;

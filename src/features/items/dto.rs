@@ -1,6 +1,8 @@
 use serde::Deserialize;
 use validator::Validate;
 
+use crate::common::patch::Patch;
+
 #[derive(Debug, Deserialize, Validate)]
 pub struct CreateItemRequest {
     #[validate(length(min = 1, max = 100, message = "道具名称长度需在 1-100 之间"))]
@@ -30,23 +32,36 @@ pub struct CreateItemRequest {
 pub struct UpdateItemRequest {
     #[validate(length(min = 1, max = 100, message = "道具名称长度需在 1-100 之间"))]
     pub name: Option<String>,
-    pub category: Option<String>,
-    pub rarity: Option<String>,
-    pub description: Option<String>,
-    pub origin: Option<String>,
-    pub ability: Option<String>,
-    pub usage_rule: Option<String>,
-    pub side_effect: Option<String>,
-    pub current_owner_character_id: Option<i32>,
-    pub current_owner_force_id: Option<i32>,
-    pub current_location_id: Option<i32>,
+    #[serde(default)]
+    pub category: Patch<String>,
+    #[serde(default)]
+    pub rarity: Patch<String>,
+    #[serde(default)]
+    pub description: Patch<String>,
+    #[serde(default)]
+    pub origin: Patch<String>,
+    #[serde(default)]
+    pub ability: Patch<String>,
+    #[serde(default)]
+    pub usage_rule: Patch<String>,
+    #[serde(default)]
+    pub side_effect: Patch<String>,
+    #[serde(default)]
+    pub current_owner_character_id: Patch<i32>,
+    #[serde(default)]
+    pub current_owner_force_id: Patch<i32>,
+    #[serde(default)]
+    pub current_location_id: Patch<i32>,
     pub status: Option<String>,
     pub cooldown_remaining: Option<i32>,
     pub max_cooldown: Option<i32>,
     pub durability: Option<i32>,
     pub max_durability: Option<i32>,
-    pub level: Option<String>,
+    #[serde(default)]
+    pub level: Patch<String>,
     pub is_plot_item: Option<bool>,
-    pub first_appearance_chapter_id: Option<i32>,
-    pub notes: Option<String>,
+    #[serde(default)]
+    pub first_appearance_chapter_id: Patch<i32>,
+    #[serde(default)]
+    pub notes: Patch<String>,
 }

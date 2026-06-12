@@ -77,14 +77,14 @@ impl ChapterService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("章节不存在"));
         }
-        self.ensure_outline_belongs_to_novel(req.outline_id, novel_id)
+        self.ensure_outline_belongs_to_novel(req.outline_id.value().copied(), novel_id)
             .await?;
         let c = self
             .repo
             .update(
                 id,
                 req.chapter_index,
-                req.outline_id,
+                req.outline_id.as_ref(),
                 req.title.as_deref(),
                 req.summary.as_deref(),
                 req.main_text.as_deref(),
@@ -188,14 +188,13 @@ impl ChapterService {
         outline_id: Option<i32>,
         novel_id: i32,
     ) -> AppResult<()> {
-        if let Some(outline_id) = outline_id {
-            if !self
+        if let Some(outline_id) = outline_id
+            && !self
                 .repo
                 .outline_belongs_to_novel(outline_id, novel_id)
                 .await?
-            {
-                return Err(AppError::bad_request("章节大纲不存在于当前小说"));
-            }
+        {
+            return Err(AppError::bad_request("章节大纲不存在于当前小说"));
         }
         Ok(())
     }

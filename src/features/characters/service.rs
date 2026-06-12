@@ -116,7 +116,7 @@ impl CharacterService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("角色不存在"));
         }
-        self.ensure_force_belongs_to_novel(req.force_id, novel_id)
+        self.ensure_force_belongs_to_novel(req.force_id.value().copied(), novel_id)
             .await?;
         let c = self
             .repo
@@ -124,7 +124,7 @@ impl CharacterService {
                 id,
                 req.name.as_deref(),
                 req.gender.as_deref(),
-                req.age,
+                req.age.as_ref(),
                 req.identity.as_deref(),
                 req.nickname.as_deref(),
                 req.personality.as_deref(),
@@ -134,7 +134,7 @@ impl CharacterService {
                 req.secret.as_deref(),
                 req.ability.as_deref(),
                 req.level.as_deref(),
-                req.force_id,
+                req.force_id.as_ref(),
                 req.attitude_to_protagonist.as_deref(),
                 req.position.as_deref(),
                 req.is_protagonist,

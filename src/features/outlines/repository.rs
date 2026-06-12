@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 
 use super::model::Outline;
-use crate::common::error::AppResult;
+use crate::common::{error::AppResult, patch::Patch};
 
 #[derive(Debug, Clone)]
 pub struct OutlineRepository {
@@ -71,31 +71,42 @@ impl OutlineRepository {
         &self,
         id: i32,
         chapter_index: Option<i32>,
-        title: Option<&str>,
-        summary: Option<&str>,
-        goal: Option<&str>,
-        conflict: Option<&str>,
-        turning_point: Option<&str>,
-        result: Option<&str>,
-        foreshadowing: Option<&str>,
+        title: Patch<&str>,
+        summary: Patch<&str>,
+        goal: Patch<&str>,
+        conflict: Patch<&str>,
+        turning_point: Patch<&str>,
+        result: Patch<&str>,
+        foreshadowing: Patch<&str>,
     ) -> AppResult<Outline> {
         sqlx::query_as::<_, Outline>(
             r#"UPDATE outlines SET
-                chapter_index = COALESCE($2, chapter_index), title = COALESCE($3, title),
-                summary = COALESCE($4, summary), goal = COALESCE($5, goal),
-                conflict = COALESCE($6, conflict), turning_point = COALESCE($7, turning_point),
-                result = COALESCE($8, result), foreshadowing = COALESCE($9, foreshadowing)
+                chapter_index = COALESCE($2, chapter_index),
+                title = CASE WHEN $3 THEN NULL WHEN $4 IS NULL THEN title ELSE $4 END,
+                summary = CASE WHEN $5 THEN NULL WHEN $6 IS NULL THEN summary ELSE $6 END,
+                goal = CASE WHEN $7 THEN NULL WHEN $8 IS NULL THEN goal ELSE $8 END,
+                conflict = CASE WHEN $9 THEN NULL WHEN $10 IS NULL THEN conflict ELSE $10 END,
+                turning_point = CASE WHEN $11 THEN NULL WHEN $12 IS NULL THEN turning_point ELSE $12 END,
+                result = CASE WHEN $13 THEN NULL WHEN $14 IS NULL THEN result ELSE $14 END,
+                foreshadowing = CASE WHEN $15 THEN NULL WHEN $16 IS NULL THEN foreshadowing ELSE $16 END
                WHERE id = $1 RETURNING *"#,
         )
         .bind(id)
         .bind(chapter_index)
-        .bind(title)
-        .bind(summary)
-        .bind(goal)
-        .bind(conflict)
-        .bind(turning_point)
-        .bind(result)
-        .bind(foreshadowing)
+        .bind(matches!(title, Patch::Null))
+        .bind(title.value().copied())
+        .bind(matches!(summary, Patch::Null))
+        .bind(summary.value().copied())
+        .bind(matches!(goal, Patch::Null))
+        .bind(goal.value().copied())
+        .bind(matches!(conflict, Patch::Null))
+        .bind(conflict.value().copied())
+        .bind(matches!(turning_point, Patch::Null))
+        .bind(turning_point.value().copied())
+        .bind(matches!(result, Patch::Null))
+        .bind(result.value().copied())
+        .bind(matches!(foreshadowing, Patch::Null))
+        .bind(foreshadowing.value().copied())
         .fetch_one(&self.db)
         .await
         .map_err(Into::into)

@@ -163,13 +163,13 @@ impl AuthService {
             return Err(AppError::unauthorized("令牌与会话用户不一致"));
         }
 
-        Ok(CurrentUser::new(
-            session_user.user_id,
-            session_user.email,
-            session_user.username,
-            session_id,
-            session_user.is_admin,
-        ))
+        let user = self
+            .user_repository
+            .find_by_id(session_user.user_id)
+            .await?
+            .ok_or_else(|| AppError::unauthorized("会话用户不存在"))?;
+
+        current_user_from_session_and_user(&session_user, session_id, user)
     }
 
     async fn session_user(&self, session: &Session) -> AppResult<SessionAuth> {
@@ -182,4 +182,82 @@ impl AuthService {
 
 fn normalize_email(email: &str) -> String {
     email.trim().to_ascii_lowercase()
+}
+
+fn current_user_from_session_and_user(
+    session_user: &SessionAuth,
+    session_id: String,
+    user: crate::features::users::User,
+) -> AppResult<CurrentUser> {
+    if !user.is_active {
+        return Err(AppError::forbidden("用户已被禁用"));
+    }
+
+    Ok(CurrentUser::new(
+        session_user.user_id,
+        user.email,
+        user.username,
+        session_id,
+        user.is_admin,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use time::OffsetDateTime;
+
+    use super::*;
+    use crate::features::users::User;
+
+    fn user_with_flags(user_id: Uuid, is_active: bool, is_admin: bool) -> User {
+        let now = OffsetDateTime::now_utc();
+        User {
+            id: user_id,
+            username: "current-name".to_string(),
+            email: "current@example.com".to_string(),
+            password_hash: "hash".to_string(),
+            is_active,
+            is_admin,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn stale_session(user_id: Uuid) -> SessionAuth {
+        SessionAuth {
+            user_id,
+            email: "stale@example.com".to_string(),
+            username: "stale-name".to_string(),
+            is_admin: true,
+        }
+    }
+
+    #[test]
+    fn authorization_uses_current_database_user_flags() {
+        let user_id = Uuid::new_v4();
+        let current_user = current_user_from_session_and_user(
+            &stale_session(user_id),
+            "session-1".to_string(),
+            user_with_flags(user_id, true, false),
+        )
+        .expect("active user should authorize");
+
+        assert_eq!(current_user.user_id, user_id);
+        assert_eq!(current_user.email, "current@example.com");
+        assert_eq!(current_user.username, "current-name");
+        assert!(!current_user.is_admin);
+    }
+
+    #[test]
+    fn authorization_rejects_disabled_database_user() {
+        let user_id = Uuid::new_v4();
+        let err = current_user_from_session_and_user(
+            &stale_session(user_id),
+            "session-1".to_string(),
+            user_with_flags(user_id, false, true),
+        )
+        .expect_err("disabled user should be rejected");
+
+        assert!(matches!(err, AppError::Forbidden(_)));
+    }
 }

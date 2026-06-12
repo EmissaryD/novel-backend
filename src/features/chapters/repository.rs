@@ -4,6 +4,7 @@ use super::model::{Chapter, ChapterVersion};
 use crate::common::{
     error::AppResult,
     ownership::{NovelScopedTable, row_belongs_to_novel},
+    patch::Patch,
 };
 
 #[derive(Debug, Clone)]
@@ -81,36 +82,68 @@ impl ChapterRepository {
         &self,
         id: i32,
         chapter_index: Option<i32>,
-        outline_id: Option<i32>,
-        title: Option<&str>,
-        summary: Option<&str>,
-        main_text: Option<&str>,
+        outline_id: Patch<&i32>,
+        title: Patch<&str>,
+        summary: Patch<&str>,
+        main_text: Patch<&str>,
         status: Option<&str>,
     ) -> AppResult<Chapter> {
-        // 如果 main_text 变了，重新计算 word_count
-        let word_count = main_text.map(|t| t.chars().count() as i32);
-        sqlx::query_as::<_, Chapter>(
+        let version_changed = !summary.is_missing() || !main_text.is_missing();
+        let main_text_word_count = main_text.value().map(|text| text.chars().count() as i32);
+        let outline_id_value = outline_id.value().copied().copied();
+        let title_value = title.value().copied();
+        let summary_value = summary.value().copied();
+        let main_text_value = main_text.value().copied();
+
+        let mut tx = self.db.begin().await?;
+        let chapter = sqlx::query_as::<_, Chapter>(
             r#"UPDATE chapters SET
                 chapter_index = COALESCE($2, chapter_index),
-                outline_id = COALESCE($3, outline_id),
-                title = COALESCE($4, title),
-                summary = COALESCE($5, summary),
-                main_text = COALESCE($6, main_text),
-                word_count = COALESCE($7, word_count),
-                status = COALESCE($8, status)
+                outline_id = CASE WHEN $3 THEN NULL WHEN $4 IS NULL THEN outline_id ELSE $4 END,
+                title = CASE WHEN $5 THEN NULL WHEN $6 IS NULL THEN title ELSE $6 END,
+                summary = CASE WHEN $7 THEN NULL WHEN $8 IS NULL THEN summary ELSE $8 END,
+                main_text = CASE WHEN $9 THEN NULL WHEN $10 IS NULL THEN main_text ELSE $10 END,
+                word_count = CASE WHEN $9 THEN 0 WHEN $10 IS NULL THEN word_count ELSE $11 END,
+                status = COALESCE($12, status),
+                version = CASE WHEN $13 THEN version + 1 ELSE version END
                WHERE id = $1 RETURNING *"#,
         )
         .bind(id)
         .bind(chapter_index)
-        .bind(outline_id)
-        .bind(title)
-        .bind(summary)
-        .bind(main_text)
-        .bind(word_count)
+        .bind(matches!(outline_id, Patch::Null))
+        .bind(outline_id_value)
+        .bind(matches!(title, Patch::Null))
+        .bind(title_value)
+        .bind(matches!(summary, Patch::Null))
+        .bind(summary_value)
+        .bind(matches!(main_text, Patch::Null))
+        .bind(main_text_value)
+        .bind(main_text_word_count)
         .bind(status)
-        .fetch_one(&self.db)
-        .await
-        .map_err(Into::into)
+        .bind(version_changed)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if version_changed {
+            sqlx::query(
+                r#"INSERT INTO chapter_versions
+                   (chapter_id, version, main_text, summary, change_note, model_name, prompt)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7)
+                   ON CONFLICT (chapter_id, version) DO NOTHING"#,
+            )
+            .bind(chapter.id)
+            .bind(chapter.version)
+            .bind(chapter.main_text.as_deref())
+            .bind(chapter.summary.as_deref())
+            .bind("manual update")
+            .bind(Option::<&str>::None)
+            .bind("chapters.update")
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(chapter)
     }
 
     pub async fn delete(&self, id: i32) -> AppResult<()> {

@@ -100,21 +100,25 @@ impl LocationService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("地点不存在"));
         }
-        if req.parent_location_id == Some(id) {
+        if req.parent_location_id.value().copied() == Some(id) {
             return Err(AppError::bad_request("上级地点不能是自身"));
         }
-        self.ensure_location_belongs_to_novel(req.parent_location_id, novel_id, "上级地点")
-            .await?;
-        self.ensure_force_belongs_to_novel(req.faction_id, novel_id, "归属势力")
+        self.ensure_location_belongs_to_novel(
+            req.parent_location_id.value().copied(),
+            novel_id,
+            "上级地点",
+        )
+        .await?;
+        self.ensure_force_belongs_to_novel(req.faction_id.value().copied(), novel_id, "归属势力")
             .await?;
         let location = self
             .repo
             .update(
                 id,
                 req.name.as_deref(),
-                req.parent_location_id,
+                req.parent_location_id.as_ref(),
                 req.description.as_deref(),
-                req.faction_id,
+                req.faction_id.as_ref(),
             )
             .await?;
         Ok(location.into())

@@ -1,6 +1,8 @@
 use serde::Deserialize;
 use validator::Validate;
 
+use crate::common::patch::Patch;
+
 #[derive(Debug, Deserialize, Validate)]
 pub struct CreateNovelRequest {
     #[validate(length(min = 1, max = 200, message = "书名长度需在 1-200 之间"))]
@@ -17,12 +19,18 @@ pub struct CreateNovelRequest {
 pub struct UpdateNovelRequest {
     #[validate(length(min = 1, max = 200, message = "书名长度需在 1-200 之间"))]
     pub name: Option<String>,
-    pub description: Option<String>,
-    pub genre: Option<String>,
-    pub topic: Option<String>,
-    pub worldview: Option<String>,
-    pub outline: Option<String>,
-    pub protagonist_id: Option<i32>,
+    #[serde(default)]
+    pub description: Patch<String>,
+    #[serde(default)]
+    pub genre: Patch<String>,
+    #[serde(default)]
+    pub topic: Patch<String>,
+    #[serde(default)]
+    pub worldview: Patch<String>,
+    #[serde(default)]
+    pub outline: Patch<String>,
+    #[serde(default)]
+    pub protagonist_id: Patch<i32>,
     pub status: Option<String>,
     pub total_chapters: Option<i32>,
 }

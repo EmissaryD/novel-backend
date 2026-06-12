@@ -39,7 +39,7 @@ fn select_novel_name(custom_name: Option<String>, extracted_name: String) -> Str
 fn parse_json_response<T: DeserializeOwned>(response: &str) -> AppResult<T> {
     let json = extract_json_candidate(response)
         .ok_or_else(|| AppError::bad_request("AI响应中没有JSON对象"))?;
-    serde_json::from_str(json).map_err(|e| AppError::bad_request(&format!("JSON解析失败: {}", e)))
+    serde_json::from_str(json).map_err(|e| AppError::bad_request(format!("JSON解析失败: {}", e)))
 }
 
 fn extract_json_candidate(response: &str) -> Option<&str> {
@@ -671,7 +671,7 @@ impl BlueprintService {
         }
 
         let args: Args = serde_json::from_str(arguments)
-            .map_err(|e| AppError::bad_request(&format!("参数解析失败: {}", e)))?;
+            .map_err(|e| AppError::bad_request(format!("参数解析失败: {}", e)))?;
 
         let updates = match args.field.as_str() {
             "initial_spark" => BlueprintUpdates {
@@ -746,7 +746,7 @@ impl BlueprintService {
         }
 
         let args: Args = serde_json::from_str(arguments)
-            .map_err(|e| AppError::bad_request(&format!("参数解析失败: {}", e)))?;
+            .map_err(|e| AppError::bad_request(format!("参数解析失败: {}", e)))?;
 
         let fields = args
             .fields
@@ -910,7 +910,7 @@ impl BlueprintService {
         }
 
         let args: Args = serde_json::from_str(arguments)
-            .map_err(|e| AppError::bad_request(&format!("参数解析失败: {}", e)))?;
+            .map_err(|e| AppError::bad_request(format!("参数解析失败: {}", e)))?;
 
         let updates = BlueprintUpdates {
             working_titles: Some(args.titles),
@@ -937,7 +937,7 @@ impl BlueprintService {
         }
 
         let args: Args = serde_json::from_str(arguments)
-            .map_err(|e| AppError::bad_request(&format!("参数解析失败: {}", e)))?;
+            .map_err(|e| AppError::bad_request(format!("参数解析失败: {}", e)))?;
 
         let updates = BlueprintUpdates {
             expected_chapters: Some(args.chapters),

@@ -119,12 +119,12 @@ impl ForeshadowingService {
         }
         self.ensure_references_belong_to_novel(
             novel_id,
-            req.source_outline_id,
-            req.source_chapter_id,
-            req.payoff_outline_id,
-            req.payoff_chapter_id,
-            req.related_character_id,
-            req.related_item_id,
+            req.source_outline_id.value().copied(),
+            req.source_chapter_id.value().copied(),
+            req.payoff_outline_id.value().copied(),
+            req.payoff_chapter_id.value().copied(),
+            req.related_character_id.value().copied(),
+            req.related_item_id.value().copied(),
         )
         .await?;
         let foreshadowing = self
@@ -135,16 +135,16 @@ impl ForeshadowingService {
                 req.content.as_deref(),
                 req.category.as_deref(),
                 req.importance.as_deref(),
-                req.source_outline_id,
-                req.source_chapter_id,
+                req.source_outline_id.as_ref(),
+                req.source_chapter_id.as_ref(),
                 req.source_text_excerpt.as_deref(),
                 req.expected_payoff.as_deref(),
-                req.payoff_outline_id,
-                req.payoff_chapter_id,
+                req.payoff_outline_id.as_ref(),
+                req.payoff_chapter_id.as_ref(),
                 req.actual_payoff_text.as_deref(),
                 req.status.as_deref(),
-                req.related_character_id,
-                req.related_item_id,
+                req.related_character_id.as_ref(),
+                req.related_item_id.as_ref(),
                 req.notes.as_deref(),
             )
             .await?;

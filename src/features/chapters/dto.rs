@@ -1,6 +1,8 @@
 use serde::Deserialize;
 use validator::Validate;
 
+use crate::common::patch::Patch;
+
 #[derive(Debug, Deserialize, Validate)]
 pub struct CreateChapterRequest {
     pub chapter_index: i32,
@@ -14,9 +16,13 @@ pub struct CreateChapterRequest {
 #[derive(Debug, Deserialize, Validate)]
 pub struct UpdateChapterRequest {
     pub chapter_index: Option<i32>,
-    pub outline_id: Option<i32>,
-    pub title: Option<String>,
-    pub summary: Option<String>,
-    pub main_text: Option<String>,
+    #[serde(default)]
+    pub outline_id: Patch<i32>,
+    #[serde(default)]
+    pub title: Patch<String>,
+    #[serde(default)]
+    pub summary: Patch<String>,
+    #[serde(default)]
+    pub main_text: Patch<String>,
     pub status: Option<String>,
 }

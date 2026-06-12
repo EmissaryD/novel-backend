@@ -3,6 +3,7 @@ use sqlx::PgPool;
 use crate::common::{
     error::AppResult,
     ownership::{NovelScopedTable, row_belongs_to_novel},
+    patch::Patch,
 };
 
 use super::model::PlotPoint;
@@ -112,34 +113,39 @@ impl PlotPointRepository {
     pub async fn update(
         &self,
         id: i32,
-        chapter_id: Option<i32>,
-        outline_id: Option<i32>,
+        chapter_id: Patch<&i32>,
+        outline_id: Patch<&i32>,
         title: Option<&str>,
-        r#type: Option<&str>,
-        content: Option<&str>,
+        r#type: Patch<&str>,
+        content: Patch<&str>,
         status: Option<&str>,
-        related_character_id: Option<i32>,
+        related_character_id: Patch<&i32>,
     ) -> AppResult<PlotPoint> {
         sqlx::query_as::<_, PlotPoint>(
             r#"UPDATE plot_points SET
-                chapter_id = COALESCE($2, chapter_id),
-                outline_id = COALESCE($3, outline_id),
-                title = COALESCE($4, title),
-                type = COALESCE($5, type),
-                content = COALESCE($6, content),
-                status = COALESCE($7, status),
-                related_character_id = COALESCE($8, related_character_id)
+                chapter_id = CASE WHEN $2 THEN NULL WHEN $3 IS NULL THEN chapter_id ELSE $3 END,
+                outline_id = CASE WHEN $4 THEN NULL WHEN $5 IS NULL THEN outline_id ELSE $5 END,
+                title = COALESCE($6, title),
+                type = CASE WHEN $7 THEN NULL WHEN $8 IS NULL THEN type ELSE $8 END,
+                content = CASE WHEN $9 THEN NULL WHEN $10 IS NULL THEN content ELSE $10 END,
+                status = COALESCE($11, status),
+                related_character_id = CASE WHEN $12 THEN NULL WHEN $13 IS NULL THEN related_character_id ELSE $13 END
                WHERE id = $1
                RETURNING *"#,
         )
         .bind(id)
-        .bind(chapter_id)
-        .bind(outline_id)
+        .bind(matches!(chapter_id, Patch::Null))
+        .bind(chapter_id.value().copied().copied())
+        .bind(matches!(outline_id, Patch::Null))
+        .bind(outline_id.value().copied().copied())
         .bind(title)
-        .bind(r#type)
-        .bind(content)
+        .bind(matches!(r#type, Patch::Null))
+        .bind(r#type.value().copied())
+        .bind(matches!(content, Patch::Null))
+        .bind(content.value().copied())
         .bind(status)
-        .bind(related_character_id)
+        .bind(matches!(related_character_id, Patch::Null))
+        .bind(related_character_id.value().copied().copied())
         .fetch_one(&self.db)
         .await
         .map_err(Into::into)

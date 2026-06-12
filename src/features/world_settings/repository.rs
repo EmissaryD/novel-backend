@@ -1,6 +1,6 @@
 use sqlx::PgPool;
 
-use crate::common::error::AppResult;
+use crate::common::{error::AppResult, patch::Patch};
 
 use super::model::WorldSetting;
 
@@ -72,22 +72,24 @@ impl WorldSettingRepository {
     pub async fn update(
         &self,
         id: i32,
-        category: Option<&str>,
         name: Option<&str>,
-        content: Option<&str>,
+        category: Patch<&str>,
+        content: Patch<&str>,
     ) -> AppResult<WorldSetting> {
         sqlx::query_as::<_, WorldSetting>(
             r#"UPDATE world_settings SET
-                category = COALESCE($2, category),
-                name = COALESCE($3, name),
-                content = COALESCE($4, content)
+                name = COALESCE($2, name),
+                category = CASE WHEN $3 THEN NULL WHEN $4 IS NULL THEN category ELSE $4 END,
+                content = CASE WHEN $5 THEN NULL WHEN $6 IS NULL THEN content ELSE $6 END
                WHERE id = $1
                RETURNING *"#,
         )
         .bind(id)
-        .bind(category)
         .bind(name)
-        .bind(content)
+        .bind(matches!(category, Patch::Null))
+        .bind(category.value().copied())
+        .bind(matches!(content, Patch::Null))
+        .bind(content.value().copied())
         .fetch_one(&self.db)
         .await
         .map_err(Into::into)

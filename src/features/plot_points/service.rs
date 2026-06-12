@@ -108,22 +108,22 @@ impl PlotPointService {
         }
         self.ensure_references_belong_to_novel(
             novel_id,
-            req.chapter_id,
-            req.outline_id,
-            req.related_character_id,
+            req.chapter_id.value().copied(),
+            req.outline_id.value().copied(),
+            req.related_character_id.value().copied(),
         )
         .await?;
         let plot_point = self
             .repo
             .update(
                 id,
-                req.chapter_id,
-                req.outline_id,
+                req.chapter_id.as_ref(),
+                req.outline_id.as_ref(),
                 req.title.as_deref(),
                 req.r#type.as_deref(),
                 req.content.as_deref(),
                 req.status.as_deref(),
-                req.related_character_id,
+                req.related_character_id.as_ref(),
             )
             .await?;
         Ok(plot_point.into())

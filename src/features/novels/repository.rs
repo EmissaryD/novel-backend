@@ -4,6 +4,7 @@ use uuid::Uuid;
 use crate::common::{
     error::AppResult,
     ownership::{NovelScopedTable, row_belongs_to_novel},
+    patch::Patch,
 };
 
 use super::model::{Novel, WritingConfig};
@@ -98,37 +99,43 @@ impl NovelRepository {
         &self,
         id: i32,
         name: Option<&str>,
-        description: Option<&str>,
-        genre: Option<&str>,
-        topic: Option<&str>,
-        worldview: Option<&str>,
-        outline: Option<&str>,
-        protagonist_id: Option<i32>,
+        description: Patch<&str>,
+        genre: Patch<&str>,
+        topic: Patch<&str>,
+        worldview: Patch<&str>,
+        outline: Patch<&str>,
+        protagonist_id: Patch<&i32>,
         status: Option<&str>,
         total_chapters: Option<i32>,
     ) -> AppResult<Novel> {
         sqlx::query_as::<_, Novel>(
             r#"UPDATE novels SET
                 name = COALESCE($2, name),
-                description = COALESCE($3, description),
-                genre = COALESCE($4, genre),
-                topic = COALESCE($5, topic),
-                worldview = COALESCE($6, worldview),
-                outline = COALESCE($7, outline),
-                protagonist_id = COALESCE($8, protagonist_id),
-                status = COALESCE($9, status),
-                total_chapters = COALESCE($10, total_chapters)
+                description = CASE WHEN $3 THEN NULL WHEN $4 IS NULL THEN description ELSE $4 END,
+                genre = CASE WHEN $5 THEN NULL WHEN $6 IS NULL THEN genre ELSE $6 END,
+                topic = CASE WHEN $7 THEN NULL WHEN $8 IS NULL THEN topic ELSE $8 END,
+                worldview = CASE WHEN $9 THEN NULL WHEN $10 IS NULL THEN worldview ELSE $10 END,
+                outline = CASE WHEN $11 THEN NULL WHEN $12 IS NULL THEN outline ELSE $12 END,
+                protagonist_id = CASE WHEN $13 THEN NULL WHEN $14 IS NULL THEN protagonist_id ELSE $14 END,
+                status = COALESCE($15, status),
+                total_chapters = COALESCE($16, total_chapters)
                WHERE id = $1
                RETURNING *"#,
         )
         .bind(id)
         .bind(name)
-        .bind(description)
-        .bind(genre)
-        .bind(topic)
-        .bind(worldview)
-        .bind(outline)
-        .bind(protagonist_id)
+        .bind(matches!(description, Patch::Null))
+        .bind(description.value().copied())
+        .bind(matches!(genre, Patch::Null))
+        .bind(genre.value().copied())
+        .bind(matches!(topic, Patch::Null))
+        .bind(topic.value().copied())
+        .bind(matches!(worldview, Patch::Null))
+        .bind(worldview.value().copied())
+        .bind(matches!(outline, Patch::Null))
+        .bind(outline.value().copied())
+        .bind(matches!(protagonist_id, Patch::Null))
+        .bind(protagonist_id.value().copied().copied())
         .bind(status)
         .bind(total_chapters)
         .fetch_one(&self.db)

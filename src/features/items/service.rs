@@ -122,10 +122,10 @@ impl ItemService {
         }
         self.ensure_references_belong_to_novel(
             novel_id,
-            req.current_owner_character_id,
-            req.current_owner_force_id,
-            req.current_location_id,
-            req.first_appearance_chapter_id,
+            req.current_owner_character_id.value().copied(),
+            req.current_owner_force_id.value().copied(),
+            req.current_location_id.value().copied(),
+            req.first_appearance_chapter_id.value().copied(),
         )
         .await?;
         let item = self
@@ -140,9 +140,9 @@ impl ItemService {
                 req.ability.as_deref(),
                 req.usage_rule.as_deref(),
                 req.side_effect.as_deref(),
-                req.current_owner_character_id,
-                req.current_owner_force_id,
-                req.current_location_id,
+                req.current_owner_character_id.as_ref(),
+                req.current_owner_force_id.as_ref(),
+                req.current_location_id.as_ref(),
                 req.status.as_deref(),
                 req.cooldown_remaining,
                 req.max_cooldown,
@@ -150,7 +150,7 @@ impl ItemService {
                 req.max_durability,
                 req.level.as_deref(),
                 req.is_plot_item,
-                req.first_appearance_chapter_id,
+                req.first_appearance_chapter_id.as_ref(),
                 req.notes.as_deref(),
             )
             .await?;

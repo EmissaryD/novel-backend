@@ -99,7 +99,7 @@ impl ForceService {
         if existing.novel_id != novel_id {
             return Err(AppError::not_found("势力不存在"));
         }
-        self.ensure_character_belongs_to_novel(req.leader_character_id, novel_id)
+        self.ensure_character_belongs_to_novel(req.leader_character_id.value().copied(), novel_id)
             .await?;
         let f = self
             .repo
@@ -110,7 +110,7 @@ impl ForceService {
                 req.ideology.as_deref(),
                 req.attitude.as_deref(),
                 req.position.as_deref(),
-                req.leader_character_id,
+                req.leader_character_id.as_ref(),
             )
             .await?;
         Ok(f.into())

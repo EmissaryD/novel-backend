@@ -3,6 +3,7 @@ use sqlx::PgPool;
 use crate::common::{
     error::AppResult,
     ownership::{NovelScopedTable, row_belongs_to_novel},
+    patch::Patch,
 };
 
 use super::model::Foreshadowing;
@@ -138,56 +139,67 @@ impl ForeshadowingRepository {
         id: i32,
         title: Option<&str>,
         content: Option<&str>,
-        category: Option<&str>,
+        category: Patch<&str>,
         importance: Option<&str>,
-        source_outline_id: Option<i32>,
-        source_chapter_id: Option<i32>,
-        source_text_excerpt: Option<&str>,
-        expected_payoff: Option<&str>,
-        payoff_outline_id: Option<i32>,
-        payoff_chapter_id: Option<i32>,
-        actual_payoff_text: Option<&str>,
+        source_outline_id: Patch<&i32>,
+        source_chapter_id: Patch<&i32>,
+        source_text_excerpt: Patch<&str>,
+        expected_payoff: Patch<&str>,
+        payoff_outline_id: Patch<&i32>,
+        payoff_chapter_id: Patch<&i32>,
+        actual_payoff_text: Patch<&str>,
         status: Option<&str>,
-        related_character_id: Option<i32>,
-        related_item_id: Option<i32>,
-        notes: Option<&str>,
+        related_character_id: Patch<&i32>,
+        related_item_id: Patch<&i32>,
+        notes: Patch<&str>,
     ) -> AppResult<Foreshadowing> {
         sqlx::query_as::<_, Foreshadowing>(
             r#"UPDATE foreshadowings SET
                 title = COALESCE($2, title),
                 content = COALESCE($3, content),
-                category = COALESCE($4, category),
-                importance = COALESCE($5, importance),
-                source_outline_id = COALESCE($6, source_outline_id),
-                source_chapter_id = COALESCE($7, source_chapter_id),
-                source_text_excerpt = COALESCE($8, source_text_excerpt),
-                expected_payoff = COALESCE($9, expected_payoff),
-                payoff_outline_id = COALESCE($10, payoff_outline_id),
-                payoff_chapter_id = COALESCE($11, payoff_chapter_id),
-                actual_payoff_text = COALESCE($12, actual_payoff_text),
-                status = COALESCE($13, status),
-                related_character_id = COALESCE($14, related_character_id),
-                related_item_id = COALESCE($15, related_item_id),
-                notes = COALESCE($16, notes)
+                category = CASE WHEN $4 THEN NULL WHEN $5 IS NULL THEN category ELSE $5 END,
+                importance = COALESCE($6, importance),
+                source_outline_id = CASE WHEN $7 THEN NULL WHEN $8 IS NULL THEN source_outline_id ELSE $8 END,
+                source_chapter_id = CASE WHEN $9 THEN NULL WHEN $10 IS NULL THEN source_chapter_id ELSE $10 END,
+                source_text_excerpt = CASE WHEN $11 THEN NULL WHEN $12 IS NULL THEN source_text_excerpt ELSE $12 END,
+                expected_payoff = CASE WHEN $13 THEN NULL WHEN $14 IS NULL THEN expected_payoff ELSE $14 END,
+                payoff_outline_id = CASE WHEN $15 THEN NULL WHEN $16 IS NULL THEN payoff_outline_id ELSE $16 END,
+                payoff_chapter_id = CASE WHEN $17 THEN NULL WHEN $18 IS NULL THEN payoff_chapter_id ELSE $18 END,
+                actual_payoff_text = CASE WHEN $19 THEN NULL WHEN $20 IS NULL THEN actual_payoff_text ELSE $20 END,
+                status = COALESCE($21, status),
+                related_character_id = CASE WHEN $22 THEN NULL WHEN $23 IS NULL THEN related_character_id ELSE $23 END,
+                related_item_id = CASE WHEN $24 THEN NULL WHEN $25 IS NULL THEN related_item_id ELSE $25 END,
+                notes = CASE WHEN $26 THEN NULL WHEN $27 IS NULL THEN notes ELSE $27 END
                WHERE id = $1
                RETURNING *"#,
         )
         .bind(id)
         .bind(title)
         .bind(content)
-        .bind(category)
+        .bind(matches!(category, Patch::Null))
+        .bind(category.value().copied())
         .bind(importance)
-        .bind(source_outline_id)
-        .bind(source_chapter_id)
-        .bind(source_text_excerpt)
-        .bind(expected_payoff)
-        .bind(payoff_outline_id)
-        .bind(payoff_chapter_id)
-        .bind(actual_payoff_text)
+        .bind(matches!(source_outline_id, Patch::Null))
+        .bind(source_outline_id.value().copied().copied())
+        .bind(matches!(source_chapter_id, Patch::Null))
+        .bind(source_chapter_id.value().copied().copied())
+        .bind(matches!(source_text_excerpt, Patch::Null))
+        .bind(source_text_excerpt.value().copied())
+        .bind(matches!(expected_payoff, Patch::Null))
+        .bind(expected_payoff.value().copied())
+        .bind(matches!(payoff_outline_id, Patch::Null))
+        .bind(payoff_outline_id.value().copied().copied())
+        .bind(matches!(payoff_chapter_id, Patch::Null))
+        .bind(payoff_chapter_id.value().copied().copied())
+        .bind(matches!(actual_payoff_text, Patch::Null))
+        .bind(actual_payoff_text.value().copied())
         .bind(status)
-        .bind(related_character_id)
-        .bind(related_item_id)
-        .bind(notes)
+        .bind(matches!(related_character_id, Patch::Null))
+        .bind(related_character_id.value().copied().copied())
+        .bind(matches!(related_item_id, Patch::Null))
+        .bind(related_item_id.value().copied().copied())
+        .bind(matches!(notes, Patch::Null))
+        .bind(notes.value().copied())
         .fetch_one(&self.db)
         .await
         .map_err(Into::into)
