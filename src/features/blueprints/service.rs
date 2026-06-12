@@ -22,6 +22,20 @@ fn json_to_string(value: serde_json::Value) -> AppResult<String> {
     serde_json::to_string(&value).map_err(|e| AppError::internal(format!("JSON序列化失败: {}", e)))
 }
 
+fn clean_str(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.is_empty() { None } else { Some(value) }
+}
+
+fn select_novel_name(custom_name: Option<String>, extracted_name: String) -> String {
+    custom_name
+        .as_deref()
+        .and_then(clean_str)
+        .or_else(|| clean_str(&extracted_name))
+        .unwrap_or("未命名小说")
+        .to_string()
+}
+
 fn parse_json_response<T: DeserializeOwned>(response: &str) -> AppResult<T> {
     let json = extract_json_candidate(response)
         .ok_or_else(|| AppError::bad_request("AI响应中没有JSON对象"))?;
@@ -1527,8 +1541,7 @@ impl BlueprintService {
                 .send(super::dto::ApplyProgressEvent::Saving { progress: 85 })
                 .await;
 
-            // 使用自定义名称（如果有）
-            let final_name = custom_name.unwrap_or(extracted_info.name);
+            let final_name = select_novel_name(custom_name, extracted_info.name);
 
             // 更新小说
             let updated_novel = match repo
@@ -1631,6 +1644,22 @@ mod tests {
         assert_eq!(
             extract_json_candidate("[INFO] {\"ok\": true} trailing"),
             Some("{\"ok\": true}")
+        );
+    }
+
+    #[test]
+    fn select_novel_name_trims_custom_name() {
+        assert_eq!(
+            select_novel_name(Some("  自定义书名  ".to_string()), "AI书名".to_string()),
+            "自定义书名"
+        );
+    }
+
+    #[test]
+    fn select_novel_name_ignores_blank_custom_name() {
+        assert_eq!(
+            select_novel_name(Some("   ".to_string()), "  AI书名  ".to_string()),
+            "AI书名"
         );
     }
 }
