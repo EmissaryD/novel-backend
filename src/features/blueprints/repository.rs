@@ -192,6 +192,7 @@ impl BlueprintRepository {
         name: Option<&str>,
         description: Option<&str>,
         genre: Option<&str>,
+        topic: Option<&str>,
         worldview: Option<&str>,
         outline: Option<&str>,
         total_chapters: Option<i32>,
@@ -201,9 +202,10 @@ impl BlueprintRepository {
                name = COALESCE($2, name),
                description = COALESCE($3, description),
                genre = COALESCE($4, genre),
-               worldview = COALESCE($5, worldview),
-               outline = COALESCE($6, outline),
-               total_chapters = COALESCE($7, total_chapters)
+               topic = COALESCE($5, topic),
+               worldview = COALESCE($6, worldview),
+               outline = COALESCE($7, outline),
+               total_chapters = COALESCE($8, total_chapters)
                WHERE id = $1
                RETURNING *"#,
         )
@@ -211,6 +213,7 @@ impl BlueprintRepository {
         .bind(name)
         .bind(description)
         .bind(genre)
+        .bind(topic)
         .bind(worldview)
         .bind(outline)
         .bind(total_chapters)
